@@ -4,6 +4,9 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   // Pin the tracing root so Next ignores lockfiles in parent directories.
   outputFileTracingRoot: path.resolve(process.cwd()),
+  turbopack: {
+    root: path.resolve(process.cwd()),
+  },
   serverExternalPackages: ["better-sqlite3"],
   experimental: {
     optimizePackageImports: ["lucide-react"],

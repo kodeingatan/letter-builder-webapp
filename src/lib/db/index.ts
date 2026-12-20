@@ -78,7 +78,7 @@ export function resetDatabase(): void {
   const filePath = resolveDatabasePath();
   for (const suffix of ["", "-wal", "-shm"]) {
     const target = `${filePath}${suffix}`;
-    if (fs.existsSync(target)) fs.rmSync(target);
+    if (fs.existsSync(/*turbopackIgnore: true*/ target)) fs.rmSync(target);
   }
 }
 

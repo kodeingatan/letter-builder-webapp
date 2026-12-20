@@ -24,7 +24,7 @@ Mesin render bersifat deterministik: ekspresi `{{nama}}`, loop struktural, dan k
 
 ## Stack & alasan
 
-- **Next.js 15 (App Router) + React 19 + TypeScript** — satu aplikasi full-stack: server components untuk data, route handlers untuk API, tanpa server terpisah.
+- **Next.js 16 (App Router) + Turbopack + React 19 + TypeScript** — satu aplikasi full-stack: server components untuk data, route handlers untuk API, tanpa server terpisah. Turbopack aktif otomatis untuk `next dev` dan `next build`.
 - **Tailwind CSS v4** — token desain konsisten (warm neutral, border tipis, satu aksen biru) tanpa runtime CSS.
 - **SQLite + better-sqlite3** — transaksi sinkron, nol layanan eksternal, cocok untuk deployment satu instansi. Skema idempoten dijalankan saat start.
 - **zod** — validasi request yang sama ketatnya untuk semua endpoint.
