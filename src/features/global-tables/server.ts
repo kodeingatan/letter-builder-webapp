@@ -331,6 +331,10 @@ function coerceValue(
       const value = String(raw).trim();
       return value || null;
     }
+    case "longtext": {
+      const value = String(raw).trim();
+      return value || null;
+    }
     default:
       return String(raw).slice(0, 2000);
   }

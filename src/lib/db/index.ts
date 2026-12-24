@@ -16,8 +16,9 @@ function resolveDatabasePath(): string {
 
 /**
  * Older databases were created with a CHECK constraint that did not include
- * "rich_text". Since CREATE TABLE IF NOT EXISTS leaves existing tables
- * untouched, rebuild the table so every supported field type is accepted.
+ * newer types such as "rich_text" or "longtext". Since CREATE TABLE IF NOT
+ * EXISTS leaves existing tables untouched, rebuild the table so every
+ * supported field type is accepted.
  */
 function migrateGlobalFields(db: Db): void {
   const existing = db

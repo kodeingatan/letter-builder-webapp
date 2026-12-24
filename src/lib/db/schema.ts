@@ -1,4 +1,5 @@
-export const FIELD_TYPE_SQL = "'text', 'number', 'date', 'select', 'boolean', 'email', 'rich_text'";
+export const FIELD_TYPE_SQL =
+  "'text', 'longtext', 'number', 'date', 'select', 'boolean', 'email', 'rich_text'";
 
 export function globalFieldsTableSql(tableName = "global_fields"): string {
   return `CREATE TABLE IF NOT EXISTS ${tableName} (

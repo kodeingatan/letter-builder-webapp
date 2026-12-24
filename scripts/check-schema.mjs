@@ -50,7 +50,7 @@ function checkSchema() {
     // Check if there are any records with invalid type
     const invalidTypes = db.prepare(`
       SELECT COUNT(*) as count FROM global_fields 
-      WHERE type NOT IN ('text', 'number', 'date', 'select', 'boolean', 'email', 'rich_text')
+      WHERE type NOT IN ('text', 'longtext', 'number', 'date', 'select', 'boolean', 'email', 'rich_text')
     `).get();
 
     if (invalidTypes.count > 0) {
@@ -59,7 +59,7 @@ function checkSchema() {
       // Show the invalid types
       const invalidRecords = db.prepare(`
         SELECT id, name, type FROM global_fields 
-        WHERE type NOT IN ('text', 'number', 'date', 'select', 'boolean', 'email', 'rich_text')
+        WHERE type NOT IN ('text', 'longtext', 'number', 'date', 'select', 'boolean', 'email', 'rich_text')
       `).all();
       
       console.log("Invalid records:");

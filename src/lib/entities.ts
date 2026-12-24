@@ -14,7 +14,15 @@ export interface GlobalTable {
   recordCount?: number;
 }
 
-export type GlobalFieldType = "text" | "number" | "date" | "select" | "boolean" | "email" | "rich_text";
+export type GlobalFieldType =
+  | "text"
+  | "longtext"
+  | "number"
+  | "date"
+  | "select"
+  | "boolean"
+  | "email"
+  | "rich_text";
 
 export interface GlobalField {
   id: string;

@@ -16,7 +16,8 @@ import type { GlobalField, GlobalFieldType, GlobalRecord, GlobalTable } from "@/
 import { formatRelative } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { ConfirmDialog, Dialog } from "@/components/ui/dialog";import { Checkbox, Field, Input, Select, TextField, TextareaField } from "@/components/ui/input";
+import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
+import { Checkbox, Field, Input, Select, Textarea, TextField, TextareaField } from "@/components/ui/input";
 
 import { DropdownMenu } from "@/components/ui/menu";
 import { DrawerEmpty, DrawerItem, RightDrawer } from "@/components/ui/drawer";
@@ -30,6 +31,7 @@ type Tab = "structure" | "data";
 
 const FIELD_TYPES: Array<{ value: GlobalFieldType; label: string }> = [
   { value: "text", label: "Teks" },
+  { value: "longtext", label: "Teks panjang" },
   { value: "number", label: "Angka" },
   { value: "date", label: "Tanggal" },
   { value: "select", label: "Pilihan" },
@@ -574,7 +576,7 @@ function RecordCell({
     const html = String(value ?? "");
     const preview = html ? (
       <div
-        className="max-h-40 overflow-y-auto px-1.5 py-1 text-[12px] text-muted [&_ol]:list-decimal [&_ol]:pl-4 [&_ul]:list-disc [&_ul]:pl-4"
+        className="max-h-40 overflow-y-auto px-1.5 py-1 text-[12px] text-muted [&_a]:text-brand [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-line-strong [&_blockquote]:pl-2 [&_code]:rounded [&_code]:bg-warm [&_code]:px-1 [&_code]:font-mono [&_h1]:my-1 [&_h1]:text-[15px] [&_h1]:font-semibold [&_h2]:my-1 [&_h2]:text-[14px] [&_h2]:font-semibold [&_h3]:my-1 [&_h3]:text-[13px] [&_h3]:font-semibold [&_hr]:my-2 [&_mark]:rounded [&_mark]:px-0.5 [&_ol]:list-decimal [&_ol]:pl-4 [&_pre]:my-1 [&_pre]:overflow-x-auto [&_pre]:rounded-[4px] [&_pre]:bg-ink [&_pre]:p-2 [&_pre]:text-canvas [&_ul]:list-disc [&_ul]:pl-4"
         dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html) }}
       />
     ) : (
@@ -600,7 +602,7 @@ function RecordCell({
           open={richTextOpen}
           onClose={() => setRichTextOpen(false)}
           title={`Edit ${field.label}`}
-          size="md"
+          size="lg"
           footer={
             <>
               <Button variant="ghost" onClick={() => setRichTextOpen(false)}>
@@ -621,6 +623,7 @@ function RecordCell({
           <RichTextEditor
             value={richTextDraft}
             onChange={setRichTextDraft}
+            placeholder={`Tulis ${field.label.toLowerCase()}...`}
             ariaLabel={field.label}
           />
         </Dialog>
@@ -630,7 +633,11 @@ function RecordCell({
 
   if (readOnly) {
     return (
-      <span className="block px-1.5 py-1 text-[12px] text-muted">
+      <span
+        className={`block px-1.5 py-1 text-[12px] text-muted${
+          field.type === "longtext" ? " whitespace-pre-wrap" : ""
+        }`}
+      >
         {field.type === "boolean" ? (value ? "Ya" : "Tidak") : String(value ?? "—")}
       </span>
     );
@@ -669,6 +676,22 @@ function RecordCell({
           aria-label={field.label}
         />
       </label>
+    );
+  }
+
+  if (field.type === "longtext") {
+    return (
+      <textarea
+        className={`${baseClass} min-h-[64px] resize-y`}
+        defaultValue={String(value ?? "")}
+        onBlur={(event) => {
+          const next = event.target.value;
+          if (String(local ?? "") === next) return;
+          setLocal(next);
+          onSave(next);
+        }}
+        aria-label={field.label}
+      />
     );
   }
 
@@ -788,7 +811,7 @@ function FieldDialog({
       onClose={onClose}
       title={field ? "Ubah field" : "Field baru"}
       description="Nama variabel dipakai pada ekspresi dokumen, mis. {{pegawai.nama}}."
-      size="sm"
+      size="lg"
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -915,7 +938,7 @@ function AddRecordDialog({
       open={open}
       onClose={onClose}
       title="Baris data baru"
-      size="md"
+      size="lg"
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -929,7 +952,10 @@ function AddRecordDialog({
     >
       <div className="grid max-h-[52vh] gap-2.5 overflow-y-auto pr-1 sm:grid-cols-2">
         {fields.map((field) => (
-          <div key={field.id} className={field.type === "rich_text" ? "sm:col-span-2" : undefined}>
+          <div
+            key={field.id}
+            className={field.type === "rich_text" || field.type === "longtext" ? "sm:col-span-2" : undefined}
+          >
             <label className="text-[12px] font-medium text-muted">
               {field.label}
               {field.required ? <span className="ml-0.5 text-danger">*</span> : null}
@@ -962,12 +988,22 @@ function AddRecordDialog({
                 />
                 Ya
               </label>
+            ) : field.type === "longtext" ? (
+              <Textarea
+                value={values[field.name] ?? ""}
+                onChange={(event) =>
+                  setValues((current) => ({ ...current, [field.name]: event.target.value }))
+                }
+                rows={3}
+                className="mt-1.5"
+              />
             ) : field.type === "rich_text" ? (
               <RichTextEditor
                 value={values[field.name] ?? ""}
                 onChange={(html) =>
                   setValues((current) => ({ ...current, [field.name]: html }))
                 }
+                placeholder={`Tulis ${field.label.toLowerCase()}...`}
                 ariaLabel={field.label}
                 className="mt-1.5"
               />

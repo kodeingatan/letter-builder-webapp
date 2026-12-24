@@ -35,7 +35,7 @@ function fixFieldTypes() {
     // Check for invalid field types
     const invalidTypes = db.prepare(`
       SELECT id, name, type FROM global_fields 
-      WHERE type NOT IN ('text', 'number', 'date', 'select', 'boolean', 'email', 'rich_text')
+      WHERE type NOT IN ('text', 'longtext', 'number', 'date', 'select', 'boolean', 'email', 'rich_text')
     `).all();
 
     if (invalidTypes.length === 0) {
