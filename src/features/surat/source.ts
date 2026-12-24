@@ -50,7 +50,9 @@ export function getAdministrasiSource(administrasiId: string): AdministrasiSourc
     .all(table.id) as Array<{ name: string; label: string; type: string }>;
 
   const records = getDb()
-    .prepare("SELECT * FROM global_records WHERE table_id = ? ORDER BY position, created_at")
+    .prepare(
+      "SELECT * FROM global_records WHERE table_id = ? AND deleted_at IS NULL ORDER BY position, created_at",
+    )
     .all(table.id)
     .map((entry) => mapGlobalRecord(entry as Record<string, unknown>));
 

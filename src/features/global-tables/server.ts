@@ -32,7 +32,7 @@ export function listTables(): GlobalTable[] {
     .prepare(
       `SELECT t.*,
         (SELECT COUNT(*) FROM global_fields f WHERE f.table_id = t.id) AS field_count,
-        (SELECT COUNT(*) FROM global_records r WHERE r.table_id = t.id) AS record_count
+        (SELECT COUNT(*) FROM global_records r WHERE r.table_id = t.id AND r.deleted_at IS NULL) AS record_count
        FROM global_tables t
        ORDER BY t.name COLLATE NOCASE`,
     )
@@ -56,11 +56,22 @@ export function getTable(tableId: string): {
     .map((entry) => mapField(entry as Record<string, unknown>));
 
   const records = getDb()
-    .prepare("SELECT * FROM global_records WHERE table_id = ? ORDER BY position, created_at")
+    .prepare(
+      "SELECT * FROM global_records WHERE table_id = ? AND deleted_at IS NULL ORDER BY position, created_at",
+    )
     .all(tableId)
     .map((entry) => mapGlobalRecord(entry as Record<string, unknown>));
 
   return { table: mapTable(row), fields, records };
+}
+
+export function listDeletedRecords(tableId: string): GlobalRecord[] {
+  return getDb()
+    .prepare(
+      "SELECT * FROM global_records WHERE table_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC, position",
+    )
+    .all(tableId)
+    .map((entry) => mapGlobalRecord(entry as Record<string, unknown>));
 }
 
 export function getTableSummary(tableId: string): GlobalTable | null {
@@ -374,41 +385,142 @@ export function createRecord(tableId: string, input: RecordInput): GlobalRecord 
     )
     .run(id, tableId, JSON.stringify(data), position, now, now);
 
-  return { id, tableId, data, position, createdAt: now, updatedAt: now };
+  return { id, tableId, data, position, createdAt: now, updatedAt: now, deletedAt: null };
 }
 
 export function updateRecord(recordId: string, input: RecordInput): GlobalRecord {
   const db = getDb();
-  const existing = db.prepare("SELECT * FROM global_records WHERE id = ?").get(recordId) as
-    | Record<string, unknown>
-    | undefined;
+  const existing = db
+    .prepare("SELECT * FROM global_records WHERE id = ? AND deleted_at IS NULL")
+    .get(recordId) as Record<string, unknown> | undefined;
   if (!existing) throw new ApiError(404, "Record tidak ditemukan.");
 
   const table = getTable(String(existing.table_id));
   if (!table) throw new ApiError(404, "Tabel tidak ditemukan.");
 
   const data = validateRecordData(table.fields, input.data);
+  const now = nowIso();
   db.prepare("UPDATE global_records SET data = ?, updated_at = ? WHERE id = ?").run(
     JSON.stringify(data),
-    nowIso(),
+    now,
     recordId,
   );
 
-  return mapGlobalRecord({ ...existing, data: JSON.stringify(data), updated_at: nowIso() });
+  return mapGlobalRecord({ ...existing, data: JSON.stringify(data), updated_at: now });
+}
+
+function assertNotUsedBySurat(db: ReturnType<typeof getDb>, recordIds: string[]): void {
+  if (recordIds.length === 0) return;
+  const placeholders = recordIds.map(() => "?").join(",");
+  const used = db
+    .prepare(`SELECT DISTINCT record_id FROM surat WHERE record_id IN (${placeholders})`)
+    .all(...recordIds) as Array<{ record_id: string }>;
+  if (used.length > 0) {
+    throw new ApiError(
+      409,
+      "Sebagian baris sudah dipakai pada surat. Surat selesai menyimpan snapshot, namun riwayat tetap perlu dijaga. Hapus surat terkait terlebih dahulu.",
+      { recordIds: used.map((row) => row.record_id) },
+    );
+  }
 }
 
 export function deleteRecord(recordId: string): void {
   const db = getDb();
-  const used = db.prepare("SELECT COUNT(*) AS total FROM surat WHERE record_id = ?").get(recordId) as {
-    total: number;
-  };
-  if (used.total > 0) {
-    throw new ApiError(
-      409,
-      "Record ini sudah dipakai pada surat. Surat selesai menyimpan snapshot, namun riwayat tetap perlu dijaga. Hapus surat terkait terlebih dahulu.",
-    );
+  const existing = db
+    .prepare("SELECT id FROM global_records WHERE id = ? AND deleted_at IS NULL")
+    .get(recordId);
+  if (!existing) throw new ApiError(404, "Record tidak ditemukan.");
+
+  assertNotUsedBySurat(db, [recordId]);
+  const now = nowIso();
+  db.prepare("UPDATE global_records SET deleted_at = ?, updated_at = ? WHERE id = ?").run(
+    now,
+    now,
+    recordId,
+  );
+}
+
+function uniqueIds(ids: string[]): string[] {
+  return [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
+}
+
+function assertRecordsInTable(
+  tableId: string,
+  ids: string[],
+  state: "active" | "deleted",
+): void {
+  const db = getDb();
+  const placeholders = ids.map(() => "?").join(",");
+  const clause = state === "active" ? "deleted_at IS NULL" : "deleted_at IS NOT NULL";
+  const found = db
+    .prepare(
+      `SELECT id FROM global_records WHERE table_id = ? AND ${clause} AND id IN (${placeholders})`,
+    )
+    .all(tableId, ...ids) as Array<{ id: string }>;
+  if (found.length !== ids.length) {
+    throw new ApiError(404, "Sebagian baris tidak ditemukan pada tabel ini.");
   }
-  db.prepare("DELETE FROM global_records WHERE id = ?").run(recordId);
+}
+
+export function bulkDeleteRecords(tableId: string, rawIds: string[]): { count: number } {
+  const ids = uniqueIds(rawIds);
+  if (ids.length === 0) return { count: 0 };
+  const db = getDb();
+  if (!db.prepare("SELECT 1 FROM global_tables WHERE id = ?").get(tableId)) {
+    throw new ApiError(404, "Tabel tidak ditemukan.");
+  }
+  assertRecordsInTable(tableId, ids, "active");
+  assertNotUsedBySurat(db, ids);
+
+  const now = nowIso();
+  const update = db.prepare(
+    "UPDATE global_records SET deleted_at = ?, updated_at = ? WHERE table_id = ? AND id = ? AND deleted_at IS NULL",
+  );
+  db.transaction(() => {
+    for (const id of ids) update.run(now, now, tableId, id);
+  })();
+
+  return { count: ids.length };
+}
+
+export function restoreRecords(tableId: string, rawIds: string[]): { count: number } {
+  const ids = uniqueIds(rawIds);
+  if (ids.length === 0) return { count: 0 };
+  const db = getDb();
+  if (!db.prepare("SELECT 1 FROM global_tables WHERE id = ?").get(tableId)) {
+    throw new ApiError(404, "Tabel tidak ditemukan.");
+  }
+  assertRecordsInTable(tableId, ids, "deleted");
+
+  const now = nowIso();
+  const update = db.prepare(
+    "UPDATE global_records SET deleted_at = NULL, updated_at = ? WHERE table_id = ? AND id = ? AND deleted_at IS NOT NULL",
+  );
+  db.transaction(() => {
+    for (const id of ids) update.run(now, tableId, id);
+  })();
+
+  return { count: ids.length };
+}
+
+export function permanentlyDeleteRecords(tableId: string, rawIds: string[]): { count: number } {
+  const ids = uniqueIds(rawIds);
+  if (ids.length === 0) return { count: 0 };
+  const db = getDb();
+  if (!db.prepare("SELECT 1 FROM global_tables WHERE id = ?").get(tableId)) {
+    throw new ApiError(404, "Tabel tidak ditemukan.");
+  }
+  assertRecordsInTable(tableId, ids, "deleted");
+  assertNotUsedBySurat(db, ids);
+
+  const remove = db.prepare(
+    "DELETE FROM global_records WHERE table_id = ? AND id = ? AND deleted_at IS NOT NULL",
+  );
+  db.transaction(() => {
+    for (const id of ids) remove.run(tableId, id);
+  })();
+
+  return { count: ids.length };
 }
 
 export function listTableOptions(): Array<{ id: string; name: string; slug: string }> {
@@ -455,7 +567,9 @@ export function countTableReferences(tableId: string): number {
 
 export function listRecordsForTable(tableId: string): GlobalRecord[] {
   return getDb()
-    .prepare("SELECT * FROM global_records WHERE table_id = ? ORDER BY position, created_at")
+    .prepare(
+      "SELECT * FROM global_records WHERE table_id = ? AND deleted_at IS NULL ORDER BY position, created_at",
+    )
     .all(tableId)
     .map((row) => mapGlobalRecord(row as Record<string, unknown>));
 }

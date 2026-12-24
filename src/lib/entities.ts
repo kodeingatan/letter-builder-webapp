@@ -44,6 +44,7 @@ export interface GlobalRecord {
   position: number;
   createdAt: string;
   updatedAt: string;
+  deletedAt: string | null;
 }
 
 export interface ComponentRecord {
@@ -207,6 +208,7 @@ export function mapGlobalRecord(row: Record<string, unknown>): GlobalRecord {
     position: Number(row.position),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
+    deletedAt: row.deleted_at ? String(row.deleted_at) : null,
   };
 }
 

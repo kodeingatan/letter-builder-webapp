@@ -45,6 +45,13 @@ function migrateGlobalFields(db: Db): void {
   })();
 }
 
+function migrateGlobalRecords(db: Db): void {
+  const columns = db.prepare("PRAGMA table_info(global_records)").all() as Array<{ name: string }>;
+  if (!columns.some((column) => column.name === "deleted_at")) {
+    db.exec("ALTER TABLE global_records ADD COLUMN deleted_at TEXT");
+  }
+}
+
 function openDatabase(): Db {
   const filePath = resolveDatabasePath();
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -54,6 +61,7 @@ function openDatabase(): Db {
   db.pragma("foreign_keys = ON");
   db.exec(SCHEMA_SQL);
   migrateGlobalFields(db);
+  migrateGlobalRecords(db);
 
   const row = db.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number };
   if (row.count === 0) {

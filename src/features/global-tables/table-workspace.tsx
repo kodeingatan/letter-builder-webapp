@@ -3,17 +3,23 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Check,
+  Columns3,
+  Eye,
   Files,
   MoreHorizontal,
   Pencil,
   Plus,
+  RotateCcw,
   Settings2,
   Table2,
   Trash2,
 } from "lucide-react";
 import type { GlobalField, GlobalFieldType, GlobalRecord, GlobalTable } from "@/lib/entities";
-import { formatRelative } from "@/lib/utils";
+import { formatDateTime, formatRelative } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
@@ -27,7 +33,71 @@ import { NewTableButton } from "./new-table-button";
 import { RichTextEditor } from "@/components/editor/rich-text-editor";
 import DOMPurify from "isomorphic-dompurify";
 
-type Tab = "structure" | "data";
+type Tab = "structure" | "data" | "recycle";
+type BulkAction = "delete" | "restore" | "purge";
+type SortState = { columnId: string; direction: "asc" | "desc" } | null;
+
+type DataColumn =
+  | { id: string; kind: "field"; field: GlobalField; label: string }
+  | { id: string; kind: "meta"; key: "created_at" | "updated_at"; label: string };
+
+function columnCellValue(
+  record: GlobalRecord,
+  column: DataColumn,
+): string | number | boolean | null {
+  if (column.kind === "meta") {
+    return column.key === "created_at" ? record.createdAt : record.updatedAt;
+  }
+  return record.data[column.field.name] ?? null;
+}
+
+function columnSearchText(record: GlobalRecord, column: DataColumn): string {
+  const value = columnCellValue(record, column);
+  if (column.kind === "meta") {
+    return `${formatDateTime(String(value ?? ""))} ${String(value ?? "")}`.toLowerCase();
+  }
+  if (column.field.type === "boolean") {
+    return value ? "ya true 1" : "tidak false 0";
+  }
+  return String(value ?? "").toLowerCase();
+}
+
+function compareRecords(
+  a: GlobalRecord,
+  b: GlobalRecord,
+  column: DataColumn,
+  direction: "asc" | "desc",
+): number {
+  const rawA = columnCellValue(a, column);
+  const rawB = columnCellValue(b, column);
+  const emptyA = rawA === null || rawA === "";
+  const emptyB = rawB === null || rawB === "";
+  if (emptyA && emptyB) return 0;
+  if (emptyA) return 1;
+  if (emptyB) return -1;
+
+  if (column.kind === "meta") {
+    const timeA = Date.parse(String(rawA));
+    const timeB = Date.parse(String(rawB));
+    const diff = (Number.isNaN(timeA) ? 0 : timeA) - (Number.isNaN(timeB) ? 0 : timeB);
+    return direction === "asc" ? diff : -diff;
+  }
+
+  if (column.field.type === "number") {
+    const diff = Number(rawA) - Number(rawB);
+    return direction === "asc" ? diff : -diff;
+  }
+  if (column.field.type === "boolean") {
+    const numA = rawA ? 1 : 0;
+    const numB = rawB ? 1 : 0;
+    return direction === "asc" ? numA - numB : numB - numA;
+  }
+
+  const textA = String(rawA);
+  const textB = String(rawB);
+  const result = textA.localeCompare(textB, "id-ID", { numeric: true, sensitivity: "base" });
+  return direction === "asc" ? result : -result;
+}
 
 const FIELD_TYPES: Array<{ value: GlobalFieldType; label: string }> = [
   { value: "text", label: "Teks" },
@@ -44,12 +114,14 @@ export function TableWorkspace({
   table,
   fields: initialFields,
   records: initialRecords,
+  deletedRecords: initialDeletedRecords,
   tables,
   canEdit,
 }: {
   table: GlobalTable;
   fields: GlobalField[];
   records: GlobalRecord[];
+  deletedRecords: GlobalRecord[];
   tables: GlobalTable[];
   canEdit: boolean;
 }) {
@@ -60,11 +132,21 @@ export function TableWorkspace({
   const [description, setDescription] = useState(table.description);
   const [fields, setFields] = useState(initialFields);
   const [records, setRecords] = useState(initialRecords);
+  const [deletedRecords, setDeletedRecords] = useState(initialDeletedRecords);
   const [tab, setTab] = useState<Tab>("structure");
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerQuery, setDrawerQuery] = useState("");
   const [recordQuery, setRecordQuery] = useState("");
+  const [recycleQuery, setRecycleQuery] = useState("");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [deletedSelectedIds, setDeletedSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkDialog, setBulkDialog] = useState<{ action: BulkAction; ids: string[] } | null>(null);
+  const [sort, setSort] = useState<SortState>(null);
+  const [columnFilters, setColumnFilters] = useState<Record<string, string>>({});
+  const [hiddenColumns, setHiddenColumns] = useState<Set<string>>(new Set());
+  const [columnDialogOpen, setColumnDialogOpen] = useState(false);
+  const [detailRecord, setDetailRecord] = useState<GlobalRecord | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [fieldDialog, setFieldDialog] = useState<{ open: boolean; field: GlobalField | null }>({
@@ -77,15 +159,158 @@ export function TableWorkspace({
   const [recordDialogOpen, setRecordDialogOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const dataColumns = useMemo<DataColumn[]>(
+    () => [
+      ...fields.map((field) => ({
+        id: `field:${field.id}`,
+        kind: "field" as const,
+        field,
+        label: field.label,
+      })),
+      { id: "meta:created_at", kind: "meta", key: "created_at", label: "Dibuat" },
+      { id: "meta:updated_at", kind: "meta", key: "updated_at", label: "Diperbarui" },
+    ],
+    [fields],
+  );
+
+  const visibleColumns = useMemo(
+    () => dataColumns.filter((column) => !hiddenColumns.has(column.id)),
+    [dataColumns, hiddenColumns],
+  );
+
   const filteredRecords = useMemo(() => {
     const term = recordQuery.trim().toLowerCase();
-    if (!term) return records;
-    return records.filter((record) =>
+    const activeFilters = dataColumns
+      .map((column) => [column, (columnFilters[column.id] ?? "").trim().toLowerCase()] as const)
+      .filter(([, value]) => value.length > 0);
+
+    let result = records.filter((record) => {
+      if (
+        term &&
+        !Object.values(record.data).some((value) => String(value ?? "").toLowerCase().includes(term))
+      ) {
+        return false;
+      }
+      return activeFilters.every(([column, value]) =>
+        columnSearchText(record, column).includes(value),
+      );
+    });
+
+    if (sort) {
+      const column = dataColumns.find((item) => item.id === sort.columnId);
+      if (column) {
+        result = [...result].sort((a, b) => compareRecords(a, b, column, sort.direction));
+      }
+    }
+
+    return result;
+  }, [records, recordQuery, dataColumns, columnFilters, sort]);
+
+  const cycleSort = (columnId: string) => {
+    setSort((current) => {
+      if (!current || current.columnId !== columnId) return { columnId, direction: "asc" };
+      if (current.direction === "asc") return { columnId, direction: "desc" };
+      return null;
+    });
+  };
+
+  const setColumnFilter = (columnId: string, value: string) => {
+    setColumnFilters((current) => ({ ...current, [columnId]: value }));
+    setSelectedIds(new Set());
+  };
+
+  const toggleColumnVisibility = (columnId: string, visible: boolean) => {
+    setHiddenColumns((current) => {
+      const next = new Set(current);
+      if (visible) next.delete(columnId);
+      else next.add(columnId);
+      return next;
+    });
+    if (!visible) {
+      setColumnFilters((current) => {
+        if (!(columnId in current)) return current;
+        const next = { ...current };
+        delete next[columnId];
+        return next;
+      });
+      setSort((current) => (current?.columnId === columnId ? null : current));
+    }
+  };
+
+  const hasActiveColumnFilters = Object.values(columnFilters).some((value) => value.trim() !== "");
+
+  const filteredDeletedRecords = useMemo(() => {
+    const term = recycleQuery.trim().toLowerCase();
+    if (!term) return deletedRecords;
+    return deletedRecords.filter((record) =>
       Object.values(record.data).some((value) =>
         String(value ?? "").toLowerCase().includes(term),
       ),
     );
-  }, [records, recordQuery]);
+  }, [deletedRecords, recycleQuery]);
+
+  const selectedVisibleIds = useMemo(
+    () => filteredRecords.filter((record) => selectedIds.has(record.id)).map((record) => record.id),
+    [filteredRecords, selectedIds],
+  );
+
+  const deletedSelectedVisibleIds = useMemo(
+    () =>
+      filteredDeletedRecords
+        .filter((record) => deletedSelectedIds.has(record.id))
+        .map((record) => record.id),
+    [filteredDeletedRecords, deletedSelectedIds],
+  );
+
+  const allVisibleSelected =
+    filteredRecords.length > 0 && selectedVisibleIds.length === filteredRecords.length;
+  const someVisibleSelected = selectedVisibleIds.length > 0 && !allVisibleSelected;
+
+  const allDeletedVisibleSelected =
+    filteredDeletedRecords.length > 0 &&
+    deletedSelectedVisibleIds.length === filteredDeletedRecords.length;
+  const someDeletedVisibleSelected =
+    deletedSelectedVisibleIds.length > 0 && !allDeletedVisibleSelected;
+
+  const toggleSelected = (id: string, checked: boolean) => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
+  const toggleDeletedSelected = (id: string, checked: boolean) => {
+    setDeletedSelectedIds((current) => {
+      const next = new Set(current);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
+  const toggleAllVisible = (checked: boolean) => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      for (const record of filteredRecords) {
+        if (checked) next.add(record.id);
+        else next.delete(record.id);
+      }
+      return next;
+    });
+  };
+
+  const toggleAllDeletedVisible = (checked: boolean) => {
+    setDeletedSelectedIds((current) => {
+      const next = new Set(current);
+      for (const record of filteredDeletedRecords) {
+        if (checked) next.add(record.id);
+        else next.delete(record.id);
+      }
+      return next;
+    });
+  };
 
   const filteredTables = tables.filter(
     (item) => !drawerQuery || item.name.toLowerCase().includes(drawerQuery.toLowerCase()),
@@ -145,10 +370,18 @@ export function TableWorkspace({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ data }),
       });
-      const payload = (await response.json()) as { error?: string };
+      const payload = (await response.json()) as { error?: string; record?: GlobalRecord };
       if (!response.ok) {
         setRecords(previous);
         toast.error(payload.error ?? "Gagal menyimpan baris.");
+      } else if (payload.record) {
+        setRecords((current) =>
+          current.map((item) =>
+            item.id === record.id
+              ? { ...item, updatedAt: payload.record?.updatedAt ?? item.updatedAt }
+              : item,
+          ),
+        );
       }
     } catch {
       setRecords(previous);
@@ -168,9 +401,74 @@ export function TableWorkspace({
         toast.error(payload.error ?? "Gagal menghapus baris.");
         return;
       }
-      setRecords((current) => current.filter((item) => item.id !== deleteRecord.id));
+      const removed = deleteRecord;
+      setRecords((current) => current.filter((item) => item.id !== removed.id));
+      setDeletedRecords((current) => [
+        { ...removed, deletedAt: new Date().toISOString() },
+        ...current,
+      ]);
+      setSelectedIds((current) => {
+        if (!current.has(removed.id)) return current;
+        const next = new Set(current);
+        next.delete(removed.id);
+        return next;
+      });
       setDeleteRecord(null);
-      toast.success("Baris dihapus");
+      toast.success("Baris dipindahkan ke Recycle Bin");
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runBulkAction = async () => {
+    if (!bulkDialog) return;
+    const { action, ids } = bulkDialog;
+    const idSet = new Set(ids);
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/tables/${table.id}/records/bulk`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, ids }),
+      });
+      const payload = (await response.json()) as { error?: string; count?: number };
+      if (!response.ok) {
+        toast.error(payload.error ?? "Gagal memproses baris yang dipilih.");
+        setBulkDialog(null);
+        return;
+      }
+
+      if (action === "delete") {
+        const moved = records.filter((record) => idSet.has(record.id));
+        const now = new Date().toISOString();
+        setRecords((current) => current.filter((record) => !idSet.has(record.id)));
+        setDeletedRecords((current) => [
+          ...moved.map((record) => ({ ...record, deletedAt: now })),
+          ...current,
+        ]);
+        setSelectedIds(new Set());
+        toast.success(`${payload.count ?? ids.length} baris dipindahkan ke Recycle Bin`);
+      } else if (action === "restore") {
+        const restored = deletedRecords.filter((record) => idSet.has(record.id));
+        setDeletedRecords((current) => current.filter((record) => !idSet.has(record.id)));
+        setRecords((current) =>
+          [...current, ...restored.map((record) => ({ ...record, deletedAt: null }))].sort(
+            (a, b) => a.position - b.position || a.createdAt.localeCompare(b.createdAt),
+          ),
+        );
+        setDeletedSelectedIds(new Set());
+        toast.success(`${payload.count ?? ids.length} baris dipulihkan`);
+      } else {
+        setDeletedRecords((current) => current.filter((record) => !idSet.has(record.id)));
+        setDeletedSelectedIds(new Set());
+        toast.success(`${payload.count ?? ids.length} baris dihapus permanen`);
+      }
+
+      setBulkDialog(null);
+      router.refresh();
+    } catch {
+      toast.error("Koneksi gagal", "Perubahan baris dibatalkan.");
     } finally {
       setBusy(false);
     }
@@ -225,6 +523,7 @@ export function TableWorkspace({
           tabs={[
             { value: "structure", label: "Struktur", count: fields.length },
             { value: "data", label: "Data", count: records.length },
+            { value: "recycle", label: "Recycle Bin", count: deletedRecords.length },
           ]}
         />
         {tab === "structure" ? (
@@ -237,14 +536,25 @@ export function TableWorkspace({
             <Plus className="h-3 w-3" />
             Field
           </Button>
-        ) : (
+        ) : tab === "data" ? (
           <div className="flex items-center gap-1.5">
             <SearchInput
               value={recordQuery}
-              onChange={setRecordQuery}
+              onChange={(value) => {
+                setRecordQuery(value);
+                setSelectedIds(new Set());
+              }}
               placeholder="Cari baris…"
-              className="w-40 sm:w-56"
+              className="w-36 sm:w-56"
             />
+            <Button
+              size="xs"
+              variant="secondary"
+              onClick={() => setColumnDialogOpen(true)}
+            >
+              <Columns3 className="h-3 w-3" />
+              Kolom
+            </Button>
             <Button
               size="xs"
               variant="secondary"
@@ -255,6 +565,16 @@ export function TableWorkspace({
               Baris
             </Button>
           </div>
+        ) : (
+          <SearchInput
+            value={recycleQuery}
+            onChange={(value) => {
+              setRecycleQuery(value);
+              setDeletedSelectedIds(new Set());
+            }}
+            placeholder="Cari di recycle bin…"
+            className="w-40 sm:w-56"
+          />
         )}
       </div>
 
@@ -344,57 +664,319 @@ export function TableWorkspace({
               description="Tambahkan field terlebih dahulu sebelum mengisi data."
             />
           </div>
-        ) : (
+        ) : tab === "data" ? (
           <>
+            {canEdit && selectedVisibleIds.length > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-warm/60 px-3 py-1.5">
+                <span className="text-[11.5px] font-medium text-ink">
+                  {selectedVisibleIds.length} baris dipilih
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button size="xs" variant="ghost" onClick={() => setSelectedIds(new Set())}>
+                    Batal pilih
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="danger"
+                    onClick={() =>
+                      setBulkDialog({ action: "delete", ids: selectedVisibleIds })
+                    }
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Hapus ({selectedVisibleIds.length})
+                  </Button>
+                </div>
+              </div>
+            ) : null}
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-[12px]">
                 <thead className="sticky top-0 z-10 bg-warm/95 text-left text-[10.5px] uppercase tracking-[0.05em] text-faint backdrop-blur">
                   <tr>
-                    <th className="w-10 border-b border-line px-2 py-2 text-center font-medium">#</th>
-                    {fields.map((field) => (
-                      <th key={field.id} className="min-w-[140px] border-b border-line px-2 py-2 font-medium">
-                        {field.label}
-                        {field.required ? <span className="ml-0.5 text-danger">*</span> : null}
+                    {canEdit ? (
+                      <th className="w-8 border-b border-line px-2 py-2 text-center align-top font-medium">
+                        <Checkbox
+                          checked={allVisibleSelected}
+                          ref={(element) => {
+                            if (element) element.indeterminate = someVisibleSelected;
+                          }}
+                          onChange={(event) => toggleAllVisible(event.target.checked)}
+                          disabled={filteredRecords.length === 0}
+                          aria-label="Pilih semua baris"
+                        />
                       </th>
-                    ))}
-                    <th className="w-10 border-b border-line px-2 py-2" />
+                    ) : null}
+                    <th className="w-10 border-b border-line px-2 py-2 text-center align-top font-medium">
+                      #
+                    </th>
+                    {visibleColumns.map((column) => {
+                      const activeSort = sort?.columnId === column.id ? sort.direction : null;
+                      const SortIcon =
+                        activeSort === "asc"
+                          ? ArrowUp
+                          : activeSort === "desc"
+                            ? ArrowDown
+                            : ArrowUpDown;
+                      return (
+                        <th
+                          key={column.id}
+                          className="min-w-[160px] border-b border-line px-2 py-1.5 align-top font-medium"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => cycleSort(column.id)}
+                            className="inline-flex max-w-full items-center gap-1 rounded-[3px] px-0.5 py-0.5 text-left text-[10.5px] uppercase tracking-[0.05em] text-faint hover:bg-warm hover:text-ink"
+                            aria-label={`Urutkan berdasarkan ${column.label}`}
+                            title="Klik untuk mengurutkan"
+                          >
+                            <span className="truncate">
+                              {column.label}
+                              {column.kind === "field" && column.field.required ? (
+                                <span className="ml-0.5 text-danger">*</span>
+                              ) : null}
+                            </span>
+                            <SortIcon
+                              className={`h-3 w-3 shrink-0 ${activeSort ? "text-brand" : ""}`}
+                            />
+                          </button>
+                          <input
+                            type="search"
+                            value={columnFilters[column.id] ?? ""}
+                            onChange={(event) => setColumnFilter(column.id, event.target.value)}
+                            placeholder={`Cari ${column.label.toLowerCase()}…`}
+                            aria-label={`Cari pada kolom ${column.label}`}
+                            className="mt-1 h-6 w-full rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] font-normal normal-case tracking-normal text-ink placeholder:text-faint focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/15"
+                          />
+                        </th>
+                      );
+                    })}
+                    <th className="w-16 border-b border-line px-2 py-2" />
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredRecords.map((record, index) => (
-                    <tr key={record.id} className="group hover:bg-warm/30">
-                      <td className="border-b border-line px-2 py-1 text-center text-[10.5px] text-faint">
-                        {index + 1}
-                      </td>
-                      {fields.map((field) => (
-                        <td key={field.id} className="border-b border-line px-1 py-1 align-top">
-                          <RecordCell
-                            field={field}
-                            value={record.data[field.name] ?? null}
-                            readOnly={!canEdit}
-                            onSave={(value) =>
-                              saveRecord(record, { ...record.data, [field.name]: value })
-                            }
-                          />
-                        </td>
-                      ))}
-                      <td className="border-b border-line px-1 py-1 text-right">
+                  {filteredRecords.map((record, index) => {
+                    const selected = selectedIds.has(record.id);
+                    return (
+                      <tr
+                        key={record.id}
+                        className={`group hover:bg-warm/30 ${selected ? "bg-brand/5" : ""}`}
+                      >
                         {canEdit ? (
-                          <button
-                            type="button"
-                            onClick={() => setDeleteRecord(record)}
-                            className="rounded-[3px] p-1 text-faint opacity-0 transition-opacity hover:bg-danger-soft hover:text-danger group-hover:opacity-100"
-                            aria-label="Hapus baris"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
+                          <td className="border-b border-line px-2 py-1 text-center align-top">
+                            <Checkbox
+                              checked={selected}
+                              onChange={(event) => toggleSelected(record.id, event.target.checked)}
+                              aria-label={`Pilih baris ${index + 1}`}
+                            />
+                          </td>
                         ) : null}
-                      </td>
-                    </tr>
-                  ))}
+                        <td className="border-b border-line px-2 py-1 text-center text-[10.5px] text-faint">
+                          {index + 1}
+                        </td>
+                        {visibleColumns.map((column) => {
+                          if (column.kind === "meta") {
+                            const value = columnCellValue(record, column);
+                            return (
+                              <td
+                                key={column.id}
+                                className="whitespace-nowrap border-b border-line px-2 py-1 align-top text-[11px] text-muted"
+                                title={String(value ?? "")}
+                              >
+                                {value ? formatDateTime(String(value)) : "—"}
+                              </td>
+                            );
+                          }
+                          return (
+                            <td
+                              key={column.id}
+                              className="border-b border-line px-1 py-1 align-top"
+                            >
+                              <RecordCell
+                                field={column.field}
+                                value={record.data[column.field.name] ?? null}
+                                readOnly={!canEdit}
+                                onSave={(value) =>
+                                  saveRecord(record, { ...record.data, [column.field.name]: value })
+                                }
+                              />
+                            </td>
+                          );
+                        })}
+                        <td className="border-b border-line px-1 py-1 text-right">
+                          <div className="flex items-center justify-end gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setDetailRecord(record)}
+                              className="rounded-[3px] p-1 text-faint hover:bg-warm hover:text-ink"
+                              aria-label={`Lihat detail baris ${index + 1}`}
+                              title="Lihat detail"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                            {canEdit ? (
+                              <button
+                                type="button"
+                                onClick={() => setDeleteRecord(record)}
+                                className="rounded-[3px] p-1 text-faint opacity-0 transition-opacity hover:bg-danger-soft hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
+                                aria-label="Hapus baris"
+                                title="Pindahkan ke Recycle Bin"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            ) : null}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                   {filteredRecords.length === 0 ? (
                     <tr>
-                      <td colSpan={fields.length + 2} className="px-3 py-10 text-center text-[12px] text-faint">
+                      <td
+                        colSpan={visibleColumns.length + 2 + (canEdit ? 1 : 0)}
+                        className="px-3 py-10 text-center text-[12px] text-faint"
+                      >
+                        Tidak ada baris yang cocok.
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[10.5px] text-faint">
+              <span>
+                {filteredRecords.length} dari {records.length} baris · perubahan sel tersimpan otomatis
+              </span>
+              <div className="flex items-center gap-2">
+                {hasActiveColumnFilters ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setColumnFilters({});
+                      setSelectedIds(new Set());
+                    }}
+                    className="rounded-[3px] px-1.5 py-0.5 font-medium text-brand hover:bg-warm"
+                  >
+                    Reset filter kolom
+                  </button>
+                ) : null}
+                <span>Diperbarui {formatRelative(table.updatedAt)}</span>
+              </div>
+            </div>
+          </>
+        ) : deletedRecords.length === 0 ? (
+          <div className="p-4">
+            <EmptyState
+              icon={Trash2}
+              compact
+              title="Recycle Bin kosong"
+              description="Baris data yang dihapus akan muncul di sini dan dapat dipulihkan kembali."
+            />
+          </div>
+        ) : (
+          <>
+            {canEdit && deletedSelectedVisibleIds.length > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-warm/60 px-3 py-1.5">
+                <span className="text-[11.5px] font-medium text-ink">
+                  {deletedSelectedVisibleIds.length} baris dipilih
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setDeletedSelectedIds(new Set())}
+                  >
+                    Batal pilih
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    onClick={() =>
+                      setBulkDialog({ action: "restore", ids: deletedSelectedVisibleIds })
+                    }
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Pulihkan ({deletedSelectedVisibleIds.length})
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="danger"
+                    onClick={() =>
+                      setBulkDialog({ action: "purge", ids: deletedSelectedVisibleIds })
+                    }
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Hapus permanen
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-[12px]">
+                <thead className="sticky top-0 z-10 bg-warm/95 text-left text-[10.5px] uppercase tracking-[0.05em] text-faint backdrop-blur">
+                  <tr>
+                    {canEdit ? (
+                      <th className="w-8 border-b border-line px-2 py-2 text-center font-medium">
+                        <Checkbox
+                          checked={allDeletedVisibleSelected}
+                          ref={(element) => {
+                            if (element) element.indeterminate = someDeletedVisibleSelected;
+                          }}
+                          onChange={(event) => toggleAllDeletedVisible(event.target.checked)}
+                          disabled={filteredDeletedRecords.length === 0}
+                          aria-label="Pilih semua baris di recycle bin"
+                        />
+                      </th>
+                    ) : null}
+                    {fields.map((field) => (
+                      <th key={field.id} className="min-w-[140px] border-b border-line px-2 py-2 font-medium">
+                        {field.label}
+                      </th>
+                    ))}
+                    <th className="min-w-[110px] border-b border-line px-2 py-2 font-medium">
+                      Dihapus
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredDeletedRecords.map((record) => {
+                    const selected = deletedSelectedIds.has(record.id);
+                    return (
+                      <tr
+                        key={record.id}
+                        className={`group hover:bg-warm/30 ${selected ? "bg-brand/5" : ""}`}
+                      >
+                        {canEdit ? (
+                          <td className="border-b border-line px-2 py-1 text-center align-top">
+                            <Checkbox
+                              checked={selected}
+                              onChange={(event) =>
+                                toggleDeletedSelected(record.id, event.target.checked)
+                              }
+                              aria-label="Pilih baris di recycle bin"
+                            />
+                          </td>
+                        ) : null}
+                        {fields.map((field) => (
+                          <td key={field.id} className="border-b border-line px-1 py-1 align-top">
+                            <RecordCell
+                              field={field}
+                              value={record.data[field.name] ?? null}
+                              readOnly
+                              onSave={() => {}}
+                            />
+                          </td>
+                        ))}
+                        <td className="border-b border-line px-2 py-2 align-top text-[11px] text-faint">
+                          {record.deletedAt ? formatRelative(record.deletedAt) : "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {filteredDeletedRecords.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={fields.length + 1 + (canEdit ? 1 : 0)}
+                        className="px-3 py-10 text-center text-[12px] text-faint"
+                      >
                         Tidak ada baris yang cocok.
                       </td>
                     </tr>
@@ -404,9 +986,9 @@ export function TableWorkspace({
             </div>
             <div className="flex items-center justify-between px-3 py-2 text-[10.5px] text-faint">
               <span>
-                {filteredRecords.length} dari {records.length} baris · perubahan sel tersimpan otomatis
+                {filteredDeletedRecords.length} dari {deletedRecords.length} baris terhapus
               </span>
-              <span>Diperbarui {formatRelative(table.updatedAt)}</span>
+              <span>Pulihkan atau hapus permanen dari recycle bin</span>
             </div>
           </>
         )}
@@ -460,6 +1042,100 @@ export function TableWorkspace({
             rows={3}
           />
         </div>
+      </Dialog>
+
+      <Dialog
+        open={columnDialogOpen}
+        onClose={() => setColumnDialogOpen(false)}
+        title="Atur kolom"
+        description="Pilih kolom yang ditampilkan pada tabel data."
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setHiddenColumns(new Set())}>
+              Tampilkan semua
+            </Button>
+            <Button variant="primary" onClick={() => setColumnDialogOpen(false)}>
+              Selesai
+            </Button>
+          </>
+        }
+      >
+        <div className="flex max-h-[50vh] flex-col gap-0.5 overflow-y-auto">
+          {dataColumns.map((column) => (
+            <label
+              key={column.id}
+              className="flex cursor-pointer items-center gap-2 rounded-[5px] px-1.5 py-1.5 text-[12.5px] text-ink hover:bg-warm"
+            >
+              <Checkbox
+                checked={!hiddenColumns.has(column.id)}
+                onChange={(event) => toggleColumnVisibility(column.id, event.target.checked)}
+              />
+              <span className="flex-1 truncate">{column.label}</span>
+              <span className="text-[10.5px] text-faint">
+                {column.kind === "meta" ? "sistem" : "field"}
+              </span>
+            </label>
+          ))}
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(detailRecord)}
+        onClose={() => setDetailRecord(null)}
+        title="Detail baris data"
+        description="Semua nilai field dan metadata baris."
+        size="lg"
+        footer={
+          <Button variant="secondary" onClick={() => setDetailRecord(null)}>
+            Tutup
+          </Button>
+        }
+      >
+        {detailRecord ? (
+          <div className="max-h-[56vh] overflow-y-auto pr-1">
+            <dl className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
+              {fields.map((field) => (
+                <div
+                  key={field.id}
+                  className={
+                    field.type === "rich_text" || field.type === "longtext"
+                      ? "min-w-0 sm:col-span-2"
+                      : "min-w-0"
+                  }
+                >
+                  <dt className="text-[11px] font-medium uppercase tracking-[0.04em] text-faint">
+                    {field.label}
+                  </dt>
+                  <dd className="mt-1 min-w-0 rounded-[6px] border border-line bg-warm/40 px-1 py-1 text-[12px] text-ink">
+                    <RecordCell
+                      field={field}
+                      value={detailRecord.data[field.name] ?? null}
+                      readOnly
+                      onSave={() => {}}
+                    />
+                  </dd>
+                </div>
+              ))}
+              <div className="min-w-0">
+                <dt className="text-[11px] font-medium uppercase tracking-[0.04em] text-faint">
+                  Dibuat
+                </dt>
+                <dd className="mt-1 text-[12px] text-muted">
+                  {formatDateTime(detailRecord.createdAt)}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-[11px] font-medium uppercase tracking-[0.04em] text-faint">
+                  Diperbarui
+                </dt>
+                <dd className="mt-1 text-[12px] text-muted">
+                  {formatDateTime(detailRecord.updatedAt)}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        ) : null}
       </Dialog>
 
       <FieldDialog
@@ -520,13 +1196,42 @@ export function TableWorkspace({
 
       <ConfirmDialog
         open={Boolean(deleteRecord)}
-        title="Hapus baris data?"
-        description="Baris yang sudah dipakai surat tidak dapat dihapus. Tindakan ini tidak dapat dibatalkan."
-        confirmLabel="Hapus baris"
+        title="Pindahkan baris ke Recycle Bin?"
+        description="Baris dapat dipulihkan kembali dari tab Recycle Bin. Baris yang sudah dipakai surat tidak dapat dihapus."
+        confirmLabel="Pindahkan"
         destructive
         loading={busy}
         onConfirm={removeRecord}
         onClose={() => setDeleteRecord(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(bulkDialog)}
+        title={
+          bulkDialog?.action === "delete"
+            ? `Pindahkan ${bulkDialog.ids.length} baris ke Recycle Bin?`
+            : bulkDialog?.action === "restore"
+              ? `Pulihkan ${bulkDialog.ids.length} baris?`
+              : `Hapus permanen ${bulkDialog?.ids.length ?? 0} baris?`
+        }
+        description={
+          bulkDialog?.action === "delete"
+            ? "Baris dapat dipulihkan kembali dari tab Recycle Bin. Baris yang sudah dipakai surat akan ditolak."
+            : bulkDialog?.action === "restore"
+              ? "Baris akan kembali muncul di tab Data."
+              : "Tindakan ini tidak dapat dibatalkan. Data yang dihapus permanen tidak dapat dipulihkan lagi."
+        }
+        confirmLabel={
+          bulkDialog?.action === "delete"
+            ? "Pindahkan"
+            : bulkDialog?.action === "restore"
+              ? "Pulihkan"
+              : "Hapus permanen"
+        }
+        destructive={bulkDialog?.action === "purge"}
+        loading={busy}
+        onConfirm={runBulkAction}
+        onClose={() => setBulkDialog(null)}
       />
 
       <ConfirmDialog

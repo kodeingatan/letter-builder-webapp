@@ -37,3 +37,8 @@ export const fieldUpdateSchema = fieldInputSchema.partial().extend({
 export const recordInputSchema = z.object({
   data: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
 });
+
+export const bulkRecordActionSchema = z.object({
+  action: z.enum(["delete", "restore", "purge"]),
+  ids: z.array(z.string().trim().min(1)).min(1, "Pilih minimal satu baris.").max(1000),
+});

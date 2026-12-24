@@ -181,7 +181,9 @@ function getSourceRecords(administrasi: AdministrasiRecord): {
     });
 
   const records = getDb()
-    .prepare("SELECT * FROM global_records WHERE table_id = ? ORDER BY position, created_at")
+    .prepare(
+      "SELECT * FROM global_records WHERE table_id = ? AND deleted_at IS NULL ORDER BY position, created_at",
+    )
     .all(table.id)
     .map((row) => mapGlobalRecord(row as Record<string, unknown>));
 
@@ -225,7 +227,9 @@ function buildSources(primaryTableId: string | null): {
     sourceAliases[table.id] = table.slug;
     sources[table.id] = (
       getDb()
-        .prepare("SELECT data FROM global_records WHERE table_id = ? ORDER BY position, created_at")
+        .prepare(
+          "SELECT data FROM global_records WHERE table_id = ? AND deleted_at IS NULL ORDER BY position, created_at",
+        )
         .all(table.id) as Array<{ data: string }>
     ).map((row) => toRenderRecord(parseJson<Record<string, FieldValue>>(row.data, {})));
   }
@@ -408,7 +412,11 @@ export function createSuratBatch(input: CreateSuratInput, userId: string): {
 
   const db = getDb();
   const records = db
-    .prepare("SELECT * FROM global_records WHERE table_id = ? AND id IN (" + input.recordIds.map(() => "?").join(",") + ")")
+    .prepare(
+      "SELECT * FROM global_records WHERE table_id = ? AND deleted_at IS NULL AND id IN (" +
+        input.recordIds.map(() => "?").join(",") +
+        ")",
+    )
     .all(administrasi.dataSourceTableId ?? "", ...input.recordIds)
     .map((row) => mapGlobalRecord(row as Record<string, unknown>));
 

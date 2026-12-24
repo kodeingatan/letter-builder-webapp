@@ -113,18 +113,18 @@ export function TextareaField({
   );
 }
 
-export function Checkbox({
-  className,
-  ...props
-}: InputHTMLAttributes<HTMLInputElement>) {
-  return (
-    <input
-      type="checkbox"
-      className={cn(
-        "h-3.5 w-3.5 shrink-0 cursor-pointer rounded-[3px] border border-line-strong accent-[var(--color-brand)]",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
+export const Checkbox = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(
+  function Checkbox({ className, ...props }, ref) {
+    return (
+      <input
+        ref={ref}
+        type="checkbox"
+        className={cn(
+          "h-3.5 w-3.5 shrink-0 cursor-pointer rounded-[3px] border border-line-strong accent-[var(--color-brand)]",
+          className,
+        )}
+        {...props}
+      />
+    );
+  },
+);

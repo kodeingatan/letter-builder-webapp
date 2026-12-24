@@ -54,9 +54,11 @@ CREATE TABLE IF NOT EXISTS global_records (
   data TEXT NOT NULL DEFAULT '{}',
   position INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_records_table ON global_records(table_id, position);
+CREATE INDEX IF NOT EXISTS idx_records_deleted ON global_records(table_id, deleted_at);
 
 CREATE TABLE IF NOT EXISTS components (
   id TEXT PRIMARY KEY,

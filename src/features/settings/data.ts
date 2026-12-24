@@ -164,7 +164,7 @@ export function importBackup(payload: unknown): { counts: Record<string, number>
 
     insert(
       "global_records",
-      ["id", "table_id", "data", "position", "created_at", "updated_at"],
+      ["id", "table_id", "data", "position", "created_at", "updated_at", "deleted_at"],
       data.records.map((row) => [
         text(row, "id"),
         text(row, "table_id"),
@@ -172,6 +172,7 @@ export function importBackup(payload: unknown): { counts: Record<string, number>
         integer(row, "position"),
         text(row, "created_at", now),
         text(row, "updated_at", now),
+        row.deleted_at ? text(row, "deleted_at") : null,
       ]),
     );
 
