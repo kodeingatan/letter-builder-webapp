@@ -3,6 +3,7 @@ import {
   deleteTable,
   getTable,
   getTableDependencies,
+  listDeletedRecords,
   updateTable,
 } from "@/features/global-tables/server";
 import { tableInputSchema } from "@/features/global-tables/schema";
@@ -12,7 +13,11 @@ export const GET = withApi(async (_request, context) => {
   const { id } = await context.params;
   const result = getTable(id);
   if (!result) throw new ApiError(404, "Tabel tidak ditemukan.");
-  return jsonOk({ ...result, dependencies: getTableDependencies(id) });
+  return jsonOk({
+    ...result,
+    deletedRecords: listDeletedRecords(id),
+    dependencies: getTableDependencies(id),
+  });
 });
 
 export const PATCH = withApi(async (request, context) => {

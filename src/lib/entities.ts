@@ -22,7 +22,22 @@ export type GlobalFieldType =
   | "select"
   | "boolean"
   | "email"
-  | "rich_text";
+  | "rich_text"
+  | "operation";
+
+export interface FieldRelation {
+  alias: string;
+  tableId: string;
+  localField: string;
+  targetField: string;
+}
+
+export interface OperationConfig {
+  code: string;
+  relations: FieldRelation[];
+}
+
+export const EMPTY_OPERATION_CONFIG: OperationConfig = { code: "", relations: [] };
 
 export interface GlobalField {
   id: string;
@@ -33,6 +48,7 @@ export interface GlobalField {
   options: string[];
   required: boolean;
   position: number;
+  config: OperationConfig;
 }
 
 export type FieldValue = string | number | boolean | null;
@@ -187,6 +203,26 @@ export function mapTable(row: Record<string, unknown>): GlobalTable {
   };
 }
 
+function mapOperationConfig(raw: unknown): OperationConfig {
+  const parsed =
+    typeof raw === "string"
+      ? parseJson<Partial<OperationConfig>>(raw, {})
+      : (raw as Partial<OperationConfig> | null | undefined) ?? {};
+  return {
+    code: typeof parsed.code === "string" ? parsed.code : "",
+    relations: Array.isArray(parsed.relations)
+      ? parsed.relations
+          .filter((item): item is FieldRelation => Boolean(item) && typeof item === "object")
+          .map((item) => ({
+            alias: String(item.alias ?? ""),
+            tableId: String(item.tableId ?? ""),
+            localField: String(item.localField ?? ""),
+            targetField: String(item.targetField ?? ""),
+          }))
+      : [],
+  };
+}
+
 export function mapField(row: Record<string, unknown>): GlobalField {
   return {
     id: String(row.id),
@@ -197,6 +233,7 @@ export function mapField(row: Record<string, unknown>): GlobalField {
     options: parseJson<string[]>(row.options as string, []),
     required: Boolean(row.required),
     position: Number(row.position),
+    config: mapOperationConfig(row.config),
   };
 }
 

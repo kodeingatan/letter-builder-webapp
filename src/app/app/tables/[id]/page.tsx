@@ -1,7 +1,12 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
-import { getTable, listDeletedRecords, listTables } from "@/features/global-tables/server";
+import {
+  getTable,
+  listDeletedRecords,
+  listTables,
+  tablesWithFields,
+} from "@/features/global-tables/server";
 import { TableWorkspace } from "@/features/global-tables/table-workspace";
 
 export const dynamic = "force-dynamic";
@@ -32,6 +37,7 @@ export default async function TableDetailPage({
       records={result.records}
       deletedRecords={listDeletedRecords(id)}
       tables={listTables()}
+      operationTables={tablesWithFields()}
       canEdit={user?.role === "admin"}
     />
   );

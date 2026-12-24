@@ -26,22 +26,30 @@ function migrateGlobalFields(db: Db): void {
     .get() as { sql?: string } | undefined;
   if (!existing?.sql) return;
 
+  const columns = db.prepare("PRAGMA table_info(global_fields)").all() as Array<{ name: string }>;
+  const hasConfig = columns.some((column) => column.name === "config");
   const acceptedTypes = FIELD_TYPE_SQL.split(",").map((type) => type.trim());
-  if (acceptedTypes.every((type) => existing.sql!.includes(type))) return;
+  const typesSupported = acceptedTypes.every((type) => existing.sql!.includes(type));
+  if (typesSupported && hasConfig) return;
 
   db.transaction(() => {
-    db.exec(`
-      DROP TABLE IF EXISTS global_fields_migrated;
-      ${globalFieldsTableSql("global_fields_migrated")}
-      INSERT INTO global_fields_migrated (id, table_id, name, label, type, options, required, position)
-      SELECT id, table_id, name, label,
-        CASE WHEN type IN (${FIELD_TYPE_SQL}) THEN type ELSE 'text' END,
-        options, required, position
-      FROM global_fields;
-      DROP TABLE global_fields;
-      ALTER TABLE global_fields_migrated RENAME TO global_fields;
-      CREATE INDEX IF NOT EXISTS idx_fields_table ON global_fields(table_id, position);
-    `);
+    if (!typesSupported) {
+      db.exec(`
+        DROP TABLE IF EXISTS global_fields_migrated;
+        ${globalFieldsTableSql("global_fields_migrated")}
+        INSERT INTO global_fields_migrated (id, table_id, name, label, type, options, required, position, config)
+        SELECT id, table_id, name, label,
+          CASE WHEN type IN (${FIELD_TYPE_SQL}) THEN type ELSE 'text' END,
+          options, required, position,
+          ${hasConfig ? "config" : "'{}'"}
+        FROM global_fields;
+        DROP TABLE global_fields;
+        ALTER TABLE global_fields_migrated RENAME TO global_fields;
+        CREATE INDEX IF NOT EXISTS idx_fields_table ON global_fields(table_id, position);
+      `);
+    } else if (!hasConfig) {
+      db.exec("ALTER TABLE global_fields ADD COLUMN config TEXT NOT NULL DEFAULT '{}'");
+    }
   })();
 }
 

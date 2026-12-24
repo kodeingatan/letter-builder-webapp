@@ -149,7 +149,7 @@ export function importBackup(payload: unknown): { counts: Record<string, number>
 
     insert(
       "global_fields",
-      ["id", "table_id", "name", "label", "type", "options", "required", "position"],
+      ["id", "table_id", "name", "label", "type", "options", "required", "position", "config"],
       data.fields.map((row) => [
         text(row, "id"),
         text(row, "table_id"),
@@ -159,6 +159,7 @@ export function importBackup(payload: unknown): { counts: Record<string, number>
         json(row.options, "[]"),
         flag(row, "required"),
         integer(row, "position"),
+        json(row.config, "{}"),
       ]),
     );
 

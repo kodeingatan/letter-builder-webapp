@@ -6,6 +6,7 @@ import {
   mapGlobalRecord,
   mapTable,
   type GlobalField,
+  type GlobalFieldType,
   type GlobalRecord,
   type GlobalTable,
 } from "@/lib/entities";
@@ -18,6 +19,12 @@ import type {
   tableInputSchema,
 } from "./schema";
 import { FIELD_TYPES } from "./schema";
+import {
+  findOperationFieldReferences,
+  getTableOperationDependencies,
+  recomputeOperationsAfterChange,
+  validateOperationFieldCandidate,
+} from "./operations";
 
 type TableInput = z.infer<typeof tableInputSchema>;
 type FieldInput = z.infer<typeof fieldInputSchema>;
@@ -119,7 +126,7 @@ export function updateTable(tableId: string, input: TableInput): GlobalTable {
 export interface TableDependency {
   id: string;
   name: string;
-  kind: "Component" | "Template" | "Administrasi";
+  kind: "Component" | "Template" | "Administrasi" | "Operasi";
 }
 
 export function getTableDependencies(tableId: string): TableDependency[] {
@@ -147,6 +154,8 @@ export function getTableDependencies(tableId: string): TableDependency[] {
   administrasi.forEach((row) =>
     dependencies.push({ id: row.id, name: row.name, kind: "Administrasi" }),
   );
+
+  dependencies.push(...getTableOperationDependencies(tableId));
 
   return dependencies;
 }
@@ -181,20 +190,41 @@ export function createField(tableId: string, input: FieldInput): GlobalField {
   ).next;
 
   const id = createId("fld");
-  db.prepare(
-    `INSERT INTO global_fields (id, table_id, name, label, type, options, required, position)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
+  const isOperation = input.type === "operation";
+  const candidate: GlobalField = {
     id,
     tableId,
-    input.name,
-    input.label,
-    input.type,
-    JSON.stringify(input.options ?? []),
-    input.required ? 1 : 0,
+    name: input.name,
+    label: input.label,
+    type: input.type,
+    options: isOperation ? [] : input.options ?? [],
+    required: isOperation ? false : input.required ?? false,
     position,
-  );
-  db.prepare("UPDATE global_tables SET updated_at = ? WHERE id = ?").run(nowIso(), tableId);
+    config: isOperation
+      ? input.config ?? { code: "", relations: [] }
+      : { code: "", relations: [] },
+  };
+  if (isOperation) validateOperationFieldCandidate(candidate);
+  const now = nowIso();
+
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO global_fields (id, table_id, name, label, type, options, required, position, config)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      tableId,
+      candidate.name,
+      candidate.label,
+      candidate.type,
+      JSON.stringify(candidate.options),
+      candidate.required ? 1 : 0,
+      position,
+      JSON.stringify(candidate.config),
+    );
+    db.prepare("UPDATE global_tables SET updated_at = ? WHERE id = ?").run(now, tableId);
+    if (isOperation) recomputeOperationsAfterChange([tableId]);
+  })();
 
   const row = db.prepare("SELECT * FROM global_fields WHERE id = ?").get(id);
   return mapField(row as Record<string, unknown>);
@@ -206,49 +236,117 @@ export function updateField(fieldId: string, input: FieldUpdate): GlobalField {
     | Record<string, unknown>
     | undefined;
   if (!existing) throw new ApiError(404, "Field tidak ditemukan.");
+  const existingField = mapField(existing);
 
-  const name = input.name ?? String(existing.name);
-  if (name !== existing.name) {
+  const name = input.name ?? existingField.name;
+  if (name !== existingField.name) {
     const conflict = db
       .prepare("SELECT 1 FROM global_fields WHERE table_id = ? AND name = ? AND id <> ?")
-      .get(existing.table_id, name, fieldId);
+      .get(existingField.tableId, name, fieldId);
     if (conflict) throw new ApiError(409, `Field "${name}" sudah ada pada tabel ini.`);
+
+    const references = findOperationFieldReferences(existingField.tableId, existingField.name, fieldId);
+    if (references.length > 0) {
+      throw new ApiError(
+        409,
+        `Nama field "${existingField.name}" tidak dapat diubah karena dipakai pada operasi ${references
+          .map((item) => `${item.tableName}.${item.fieldLabel}`)
+          .join(", ")}.`,
+      );
+    }
   }
 
-  // Validate type against database constraints
-  const type = input.type ?? String(existing.type);
-  console.log(`[updateField] Updating field ${fieldId}, type: ${type}`);
-  
-  if (!FIELD_TYPES.includes(type as any)) {
-    console.error(`[updateField] Invalid type: ${type}, valid types: ${FIELD_TYPES.join(', ')}`);
+  const type = (input.type ?? existingField.type) as GlobalFieldType;
+  if (!(FIELD_TYPES as readonly string[]).includes(type)) {
     throw new ApiError(422, `Tipe field tidak valid: ${type}`);
   }
 
+  if (existingField.type === "operation" && type !== "operation") {
+    const references = findOperationFieldReferences(existingField.tableId, existingField.name, fieldId);
+    if (references.length > 0) {
+      throw new ApiError(
+        409,
+        `Tipe field "${existingField.name}" tidak dapat diubah karena dipakai pada operasi ${references
+          .map((item) => `${item.tableName}.${item.fieldLabel}`)
+          .join(", ")}.`,
+      );
+    }
+  }
+
+  const nextConfig =
+    type === "operation"
+      ? input.config ?? existingField.config
+      : { code: "", relations: [] };
+  const candidate: GlobalField = {
+    id: fieldId,
+    tableId: existingField.tableId,
+    name,
+    label: input.label ?? existingField.label,
+    type,
+    options: type === "operation" ? [] : input.options ?? existingField.options,
+    required: type === "operation" ? false : input.required ?? existingField.required,
+    position: input.position ?? existingField.position,
+    config: nextConfig,
+  };
+
+  if (type === "operation") validateOperationFieldCandidate(candidate);
+
+  const now = nowIso();
   try {
-    db.prepare(
-      `UPDATE global_fields SET name = ?, label = ?, type = ?, options = ?, required = ?, position = ?
-       WHERE id = ?`,
-    ).run(
-      name,
-      input.label ?? String(existing.label),
-      type,
-      input.options ? JSON.stringify(input.options) : String(existing.options),
-      input.required === undefined ? Number(existing.required) : input.required ? 1 : 0,
-      input.position ?? Number(existing.position),
-      fieldId,
-    );
-    
-    db.prepare("UPDATE global_tables SET updated_at = ? WHERE id = ?").run(
-      nowIso(),
-      String(existing.table_id),
-    );
+    db.transaction(() => {
+      if (name !== existingField.name) {
+        const records = db
+          .prepare("SELECT id, data FROM global_records WHERE table_id = ?")
+          .all(existingField.tableId) as Array<{ id: string; data: string }>;
+        const updateRecordData = db.prepare(
+          "UPDATE global_records SET data = ?, updated_at = ? WHERE id = ?",
+        );
+        for (const record of records) {
+          const data = parseJson<Record<string, unknown>>(record.data, {});
+          if (existingField.name in data) {
+            data[name] = data[existingField.name];
+            delete data[existingField.name];
+            updateRecordData.run(JSON.stringify(data), now, record.id);
+          }
+        }
+      }
+
+      db.prepare(
+        `UPDATE global_fields SET name = ?, label = ?, type = ?, options = ?, required = ?, position = ?, config = ?
+         WHERE id = ?`,
+      ).run(
+        candidate.name,
+        candidate.label,
+        candidate.type,
+        JSON.stringify(candidate.options),
+        candidate.required ? 1 : 0,
+        candidate.position,
+        JSON.stringify(candidate.config),
+        fieldId,
+      );
+      db.prepare("UPDATE global_tables SET updated_at = ? WHERE id = ?").run(
+        now,
+        existingField.tableId,
+      );
+
+      if (
+        type === "operation" ||
+        existingField.type === "operation" ||
+        type !== existingField.type ||
+        name !== existingField.name
+      ) {
+        recomputeOperationsAfterChange([existingField.tableId]);
+      }
+    })();
 
     const row = db.prepare("SELECT * FROM global_fields WHERE id = ?").get(fieldId);
     return mapField(row as Record<string, unknown>);
   } catch (error) {
-    console.error(`[updateField] Database error:`, error);
-    if (error instanceof Error && error.message.includes('CHECK constraint failed')) {
-      throw new ApiError(422, `Tipe field tidak valid: ${type}. Gunakan salah satu dari: ${FIELD_TYPES.join(', ')}`);
+    if (error instanceof Error && error.message.includes("CHECK constraint failed")) {
+      throw new ApiError(
+        422,
+        `Tipe field tidak valid: ${type}. Gunakan salah satu dari: ${FIELD_TYPES.join(", ")}`,
+      );
     }
     throw error;
   }
@@ -280,20 +378,35 @@ export function deleteField(fieldId: string): { usage: number } {
     | undefined;
   if (!existing) throw new ApiError(404, "Field tidak ditemukan.");
 
-  const usage = getFieldUsage(String(existing.name), String(existing.table_id));
-  db.prepare("DELETE FROM global_fields WHERE id = ?").run(fieldId);
+  const references = findOperationFieldReferences(
+    String(existing.table_id),
+    String(existing.name),
+    fieldId,
+  );
+  if (references.length > 0) {
+    throw new ApiError(
+      409,
+      `Field "${String(existing.label)}" masih dipakai pada operasi ${references
+        .map((item) => `${item.tableName}.${item.fieldLabel}`)
+        .join(", ")}.`,
+    );
+  }
 
-  const records = db
-    .prepare("SELECT id, data FROM global_records WHERE table_id = ?")
-    .all(String(existing.table_id)) as Array<{ id: string; data: string }>;
-  const update = db.prepare("UPDATE global_records SET data = ?, updated_at = ? WHERE id = ?");
-  records.forEach((record) => {
-    const data = parseJson<Record<string, unknown>>(record.data, {});
-    if (String(existing.name) in data) {
-      delete data[String(existing.name)];
-      update.run(JSON.stringify(data), nowIso(), record.id);
-    }
-  });
+  const usage = getFieldUsage(String(existing.name), String(existing.table_id));
+  db.transaction(() => {
+    db.prepare("DELETE FROM global_fields WHERE id = ?").run(fieldId);
+    const records = db
+      .prepare("SELECT id, data FROM global_records WHERE table_id = ?")
+      .all(String(existing.table_id)) as Array<{ id: string; data: string }>;
+    const update = db.prepare("UPDATE global_records SET data = ?, updated_at = ? WHERE id = ?");
+    records.forEach((record) => {
+      const data = parseJson<Record<string, unknown>>(record.data, {});
+      if (String(existing.name) in data) {
+        delete data[String(existing.name)];
+        update.run(JSON.stringify(data), nowIso(), record.id);
+      }
+    });
+  })();
 
   return { usage };
 }
@@ -357,6 +470,7 @@ export function validateRecordData(
 ): Record<string, string | number | boolean | null> {
   const data: Record<string, string | number | boolean | null> = {};
   for (const field of fields) {
+    if (field.type === "operation") continue;
     const value = coerceValue(field, input[field.name] ?? null);
     if (field.required && (value === null || value === "")) {
       throw new ApiError(422, `Field "${field.label}" wajib diisi.`);
@@ -373,19 +487,22 @@ export function createRecord(tableId: string, input: RecordInput): GlobalRecord 
   const data = validateRecordData(table.fields, input.data);
   const id = createId("rec");
   const now = nowIso();
+  const db = getDb();
   const position = (
-    getDb()
+    db
       .prepare("SELECT COALESCE(MAX(position), -1) + 1 AS next FROM global_records WHERE table_id = ?")
       .get(tableId) as { next: number }
   ).next;
 
-  getDb()
-    .prepare(
+  db.transaction(() => {
+    db.prepare(
       "INSERT INTO global_records (id, table_id, data, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-    )
-    .run(id, tableId, JSON.stringify(data), position, now, now);
+    ).run(id, tableId, JSON.stringify(data), position, now, now);
+    recomputeOperationsAfterChange([tableId], { directRecordId: id, directThrow: true });
+  })();
 
-  return { id, tableId, data, position, createdAt: now, updatedAt: now, deletedAt: null };
+  const row = db.prepare("SELECT * FROM global_records WHERE id = ?").get(id);
+  return mapGlobalRecord(row as Record<string, unknown>);
 }
 
 export function updateRecord(recordId: string, input: RecordInput): GlobalRecord {
@@ -400,13 +517,20 @@ export function updateRecord(recordId: string, input: RecordInput): GlobalRecord
 
   const data = validateRecordData(table.fields, input.data);
   const now = nowIso();
-  db.prepare("UPDATE global_records SET data = ?, updated_at = ? WHERE id = ?").run(
-    JSON.stringify(data),
-    now,
-    recordId,
-  );
+  db.transaction(() => {
+    db.prepare("UPDATE global_records SET data = ?, updated_at = ? WHERE id = ?").run(
+      JSON.stringify(data),
+      now,
+      recordId,
+    );
+    recomputeOperationsAfterChange([String(existing.table_id)], {
+      directRecordId: recordId,
+      directThrow: true,
+    });
+  })();
 
-  return mapGlobalRecord({ ...existing, data: JSON.stringify(data), updated_at: now });
+  const row = db.prepare("SELECT * FROM global_records WHERE id = ?").get(recordId);
+  return mapGlobalRecord(row as Record<string, unknown>);
 }
 
 function assertNotUsedBySurat(db: ReturnType<typeof getDb>, recordIds: string[]): void {
@@ -427,17 +551,20 @@ function assertNotUsedBySurat(db: ReturnType<typeof getDb>, recordIds: string[])
 export function deleteRecord(recordId: string): void {
   const db = getDb();
   const existing = db
-    .prepare("SELECT id FROM global_records WHERE id = ? AND deleted_at IS NULL")
-    .get(recordId);
+    .prepare("SELECT id, table_id FROM global_records WHERE id = ? AND deleted_at IS NULL")
+    .get(recordId) as { id: string; table_id: string } | undefined;
   if (!existing) throw new ApiError(404, "Record tidak ditemukan.");
 
-  assertNotUsedBySurat(db, [recordId]);
-  const now = nowIso();
-  db.prepare("UPDATE global_records SET deleted_at = ?, updated_at = ? WHERE id = ?").run(
-    now,
-    now,
-    recordId,
-  );
+  db.transaction(() => {
+    assertNotUsedBySurat(db, [recordId]);
+    const now = nowIso();
+    db.prepare("UPDATE global_records SET deleted_at = ?, updated_at = ? WHERE id = ?").run(
+      now,
+      now,
+      recordId,
+    );
+    recomputeOperationsAfterChange([existing.table_id]);
+  })();
 }
 
 function uniqueIds(ids: string[]): string[] {
@@ -478,6 +605,7 @@ export function bulkDeleteRecords(tableId: string, rawIds: string[]): { count: n
   );
   db.transaction(() => {
     for (const id of ids) update.run(now, now, tableId, id);
+    recomputeOperationsAfterChange([tableId]);
   })();
 
   return { count: ids.length };
@@ -498,6 +626,7 @@ export function restoreRecords(tableId: string, rawIds: string[]): { count: numb
   );
   db.transaction(() => {
     for (const id of ids) update.run(now, tableId, id);
+    recomputeOperationsAfterChange([tableId]);
   })();
 
   return { count: ids.length };
@@ -518,6 +647,7 @@ export function permanentlyDeleteRecords(tableId: string, rawIds: string[]): { c
   );
   db.transaction(() => {
     for (const id of ids) remove.run(tableId, id);
+    recomputeOperationsAfterChange([tableId]);
   })();
 
   return { count: ids.length };

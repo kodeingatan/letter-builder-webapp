@@ -1,5 +1,5 @@
 export const FIELD_TYPE_SQL =
-  "'text', 'longtext', 'number', 'date', 'select', 'boolean', 'email', 'rich_text'";
+  "'text', 'longtext', 'number', 'date', 'select', 'boolean', 'email', 'rich_text', 'operation'";
 
 export function globalFieldsTableSql(tableName = "global_fields"): string {
   return `CREATE TABLE IF NOT EXISTS ${tableName} (
@@ -10,7 +10,8 @@ export function globalFieldsTableSql(tableName = "global_fields"): string {
   type TEXT NOT NULL CHECK (type IN (${FIELD_TYPE_SQL})),
   options TEXT NOT NULL DEFAULT '[]',
   required INTEGER NOT NULL DEFAULT 0,
-  position INTEGER NOT NULL DEFAULT 0
+  position INTEGER NOT NULL DEFAULT 0,
+  config TEXT NOT NULL DEFAULT '{}'
 );`;
 }
 

@@ -4,6 +4,7 @@ import { ApiError } from "@/lib/http";
 import { createId, getDb, nowIso, parseJson } from "@/lib/db";
 import {
   mapAdministrasi,
+  mapField as mapGlobalField,
   mapGlobalRecord,
   mapSurat,
   type AdministrasiRecord,
@@ -166,19 +167,7 @@ function getSourceRecords(administrasi: AdministrasiRecord): {
   const columns = getDb()
     .prepare("SELECT * FROM global_fields WHERE table_id = ? ORDER BY position, label")
     .all(table.id)
-    .map((row) => {
-      const field = row as Record<string, unknown>;
-      return {
-        id: String(field.id),
-        tableId: table.id,
-        name: String(field.name),
-        label: String(field.label),
-        type: field.type as GlobalField["type"],
-        options: parseJson<string[]>(field.options as string, []),
-        required: Boolean(field.required),
-        position: Number(field.position),
-      };
-    });
+    .map((row) => mapGlobalField(row as Record<string, unknown>));
 
   const records = getDb()
     .prepare(

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowDown,
@@ -18,7 +18,13 @@ import {
   Table2,
   Trash2,
 } from "lucide-react";
-import type { GlobalField, GlobalFieldType, GlobalRecord, GlobalTable } from "@/lib/entities";
+import type {
+  FieldRelation,
+  GlobalField,
+  GlobalFieldType,
+  GlobalRecord,
+  GlobalTable,
+} from "@/lib/entities";
 import { formatDateTime, formatRelative } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -36,6 +42,13 @@ import DOMPurify from "isomorphic-dompurify";
 type Tab = "structure" | "data" | "recycle";
 type BulkAction = "delete" | "restore" | "purge";
 type SortState = { columnId: string; direction: "asc" | "desc" } | null;
+
+export interface OperationTableDefinition {
+  id: string;
+  name: string;
+  slug: string;
+  fields: Array<{ name: string; label: string; type: string }>;
+}
 
 type DataColumn =
   | { id: string; kind: "field"; field: GlobalField; label: string }
@@ -83,7 +96,10 @@ function compareRecords(
     return direction === "asc" ? diff : -diff;
   }
 
-  if (column.field.type === "number") {
+  if (
+    column.field.type === "number" ||
+    (column.field.type === "operation" && typeof rawA === "number" && typeof rawB === "number")
+  ) {
     const diff = Number(rawA) - Number(rawB);
     return direction === "asc" ? diff : -diff;
   }
@@ -108,6 +124,7 @@ const FIELD_TYPES: Array<{ value: GlobalFieldType; label: string }> = [
   { value: "boolean", label: "Ya / Tidak" },
   { value: "email", label: "Surel" },
   { value: "rich_text", label: "Rich text" },
+  { value: "operation", label: "Operasi" },
 ];
 
 export function TableWorkspace({
@@ -116,6 +133,7 @@ export function TableWorkspace({
   records: initialRecords,
   deletedRecords: initialDeletedRecords,
   tables,
+  operationTables,
   canEdit,
 }: {
   table: GlobalTable;
@@ -123,6 +141,7 @@ export function TableWorkspace({
   records: GlobalRecord[];
   deletedRecords: GlobalRecord[];
   tables: GlobalTable[];
+  operationTables: OperationTableDefinition[];
   canEdit: boolean;
 }) {
   const router = useRouter();
@@ -316,6 +335,23 @@ export function TableWorkspace({
     (item) => !drawerQuery || item.name.toLowerCase().includes(drawerQuery.toLowerCase()),
   );
 
+  const refreshData = async () => {
+    try {
+      const response = await fetch(`/api/tables/${table.id}`, { cache: "no-store" });
+      if (!response.ok) return;
+      const payload = (await response.json()) as {
+        fields?: GlobalField[];
+        records?: GlobalRecord[];
+        deletedRecords?: GlobalRecord[];
+      };
+      if (payload.fields) setFields(payload.fields);
+      if (payload.records) setRecords(payload.records);
+      if (payload.deletedRecords) setDeletedRecords(payload.deletedRecords);
+    } catch {
+      // Keep the current state when the refresh fails.
+    }
+  };
+
   const saveTableSettings = async () => {
     setBusy(true);
     try {
@@ -374,15 +410,14 @@ export function TableWorkspace({
       if (!response.ok) {
         setRecords(previous);
         toast.error(payload.error ?? "Gagal menyimpan baris.");
-      } else if (payload.record) {
+        return;
+      }
+      if (payload.record) {
         setRecords((current) =>
-          current.map((item) =>
-            item.id === record.id
-              ? { ...item, updatedAt: payload.record?.updatedAt ?? item.updatedAt }
-              : item,
-          ),
+          current.map((item) => (item.id === record.id ? payload.record! : item)),
         );
       }
+      await refreshData();
     } catch {
       setRecords(previous);
       toast.error("Koneksi gagal", "Perubahan baris dibatalkan.");
@@ -402,11 +437,6 @@ export function TableWorkspace({
         return;
       }
       const removed = deleteRecord;
-      setRecords((current) => current.filter((item) => item.id !== removed.id));
-      setDeletedRecords((current) => [
-        { ...removed, deletedAt: new Date().toISOString() },
-        ...current,
-      ]);
       setSelectedIds((current) => {
         if (!current.has(removed.id)) return current;
         const next = new Set(current);
@@ -414,6 +444,7 @@ export function TableWorkspace({
         return next;
       });
       setDeleteRecord(null);
+      await refreshData();
       toast.success("Baris dipindahkan ke Recycle Bin");
       router.refresh();
     } finally {
@@ -439,33 +470,19 @@ export function TableWorkspace({
         return;
       }
 
-      if (action === "delete") {
-        const moved = records.filter((record) => idSet.has(record.id));
-        const now = new Date().toISOString();
-        setRecords((current) => current.filter((record) => !idSet.has(record.id)));
-        setDeletedRecords((current) => [
-          ...moved.map((record) => ({ ...record, deletedAt: now })),
-          ...current,
-        ]);
-        setSelectedIds(new Set());
-        toast.success(`${payload.count ?? ids.length} baris dipindahkan ke Recycle Bin`);
-      } else if (action === "restore") {
-        const restored = deletedRecords.filter((record) => idSet.has(record.id));
-        setDeletedRecords((current) => current.filter((record) => !idSet.has(record.id)));
-        setRecords((current) =>
-          [...current, ...restored.map((record) => ({ ...record, deletedAt: null }))].sort(
-            (a, b) => a.position - b.position || a.createdAt.localeCompare(b.createdAt),
-          ),
-        );
-        setDeletedSelectedIds(new Set());
-        toast.success(`${payload.count ?? ids.length} baris dipulihkan`);
-      } else {
-        setDeletedRecords((current) => current.filter((record) => !idSet.has(record.id)));
-        setDeletedSelectedIds(new Set());
-        toast.success(`${payload.count ?? ids.length} baris dihapus permanen`);
-      }
-
+      const count = payload.count ?? ids.length;
+      setSelectedIds(new Set());
+      setDeletedSelectedIds(new Set());
       setBulkDialog(null);
+      await refreshData();
+
+      if (action === "delete") {
+        toast.success(`${count} baris dipindahkan ke Recycle Bin`);
+      } else if (action === "restore") {
+        toast.success(`${count} baris dipulihkan`);
+      } else {
+        toast.success(`${count} baris dihapus permanen`);
+      }
       router.refresh();
     } catch {
       toast.error("Koneksi gagal", "Perubahan baris dibatalkan.");
@@ -604,7 +621,7 @@ export function TableWorkspace({
                   <th className="border-b border-line px-3 py-2 font-medium">Nama variabel</th>
                   <th className="border-b border-line px-3 py-2 font-medium">Tipe</th>
                   <th className="border-b border-line px-3 py-2 font-medium">Wajib</th>
-                  <th className="border-b border-line px-3 py-2 font-medium">Pilihan</th>
+                  <th className="border-b border-line px-3 py-2 font-medium">Pilihan / Ekspresi</th>
                   <th className="border-b border-line px-3 py-2" />
                 </tr>
               </thead>
@@ -625,8 +642,19 @@ export function TableWorkspace({
                     <td className="border-b border-line px-3 py-1.5 text-muted">
                       {field.required ? "Ya" : "—"}
                     </td>
-                    <td className="max-w-[220px] truncate border-b border-line px-3 py-1.5 text-[11px] text-faint">
-                      {field.options.length > 0 ? field.options.join(", ") : "—"}
+                    <td className="max-w-[260px] border-b border-line px-3 py-1.5 text-[11px] text-faint">
+                      {field.type === "operation" ? (
+                        <code
+                          className="block truncate rounded-[3px] bg-warm px-1 py-0.5 font-mono text-[10.5px] text-muted"
+                          title={field.config.code}
+                        >
+                          {field.config.code || "—"}
+                        </code>
+                      ) : field.options.length > 0 ? (
+                        field.options.join(", ")
+                      ) : (
+                        "—"
+                      )}
                     </td>
                     <td className="border-b border-line px-2 py-1.5 text-right">
                       {canEdit ? (
@@ -1141,7 +1169,9 @@ export function TableWorkspace({
       <FieldDialog
         open={fieldDialog.open}
         field={fieldDialog.field}
+        fields={fields}
         tableId={table.id}
+        operationTables={operationTables}
         onClose={() => setFieldDialog({ open: false, field: null })}
         onSaved={(field, mode) => {
           setFields((current) =>
@@ -1150,6 +1180,7 @@ export function TableWorkspace({
               : current.map((item) => (item.id === field.id ? field : item)),
           );
           setFieldDialog({ open: false, field: null });
+          void refreshData();
           router.refresh();
         }}
       />
@@ -1174,13 +1205,7 @@ export function TableWorkspace({
               return;
             }
             setFields((current) => current.filter((item) => item.id !== deleteField.id));
-            setRecords((current) =>
-              current.map((record) => {
-                const data = { ...record.data };
-                delete data[deleteField.name];
-                return { ...record, data };
-              }),
-            );
+            await refreshData();
             toast.success(
               "Field dihapus",
               payload.usage ? `${payload.usage} dokumen masih mereferensikan field ini.` : undefined,
@@ -1252,6 +1277,7 @@ export function TableWorkspace({
         onCreated={(record) => {
           setRecords((current) => [...current, record]);
           setRecordDialogOpen(false);
+          void refreshData();
           router.refresh();
         }}
         tableId={table.id}
@@ -1276,6 +1302,18 @@ function RecordCell({
   const [richTextDraft, setRichTextDraft] = useState(String(value ?? ""));
   const baseClass =
     "w-full rounded-[3px] border border-transparent bg-transparent px-1.5 py-1 text-[12px] hover:border-line focus:border-brand focus:bg-canvas focus:outline-none";
+
+  if (field.type === "operation") {
+    const text = value === null || value === undefined || value === "" ? "—" : String(value);
+    return (
+      <span
+        className="block whitespace-pre-wrap break-words px-1.5 py-1 text-[12px] text-muted"
+        title={text}
+      >
+        {text}
+      </span>
+    );
+  }
 
   if (field.type === "rich_text") {
     const html = String(value ?? "");
@@ -1419,16 +1457,300 @@ function RecordCell({
   );
 }
 
+interface OperationSuggestion {
+  label: string;
+  insert: string;
+  detail: string;
+  group: string;
+  cursorOffset?: number;
+}
+
+function getOperationSuggestions(
+  query: string,
+  currentFields: GlobalField[],
+  excludeFieldId: string | undefined,
+  tables: OperationTableDefinition[],
+  relations: FieldRelation[],
+): OperationSuggestion[] {
+  const suggestions: OperationSuggestion[] = [];
+  const normalizedQuery = query.trim().toLowerCase();
+  const localFields = currentFields.filter((item) => item.id !== excludeFieldId);
+
+  for (const field of localFields) {
+    suggestions.push({
+      label: field.name,
+      insert: field.name,
+      detail: `Field: ${field.label}${field.type === "operation" ? " · operasi" : ""}`,
+      group: "Field tabel ini",
+    });
+  }
+  if (normalizedQuery === "" || normalizedQuery.startsWith("record")) {
+    for (const field of localFields) {
+      suggestions.push({
+        label: `record.${field.name}`,
+        insert: `record.${field.name}`,
+        detail: `Akses eksplisit: ${field.label}`,
+        group: "Record",
+      });
+    }
+  }
+
+  for (const relation of relations) {
+    if (!relation.alias.trim()) continue;
+    const target = tables.find((item) => item.id === relation.tableId);
+    suggestions.push({
+      label: `rel.${relation.alias}`,
+      insert: `rel.${relation.alias}`,
+      detail: target ? `Relasi → ${target.name}` : "Relasi tabel",
+      group: "Relasi",
+    });
+    if (target) {
+      for (const field of target.fields) {
+        suggestions.push({
+          label: `rel.${relation.alias}.${field.name}`,
+          insert: `rel.${relation.alias}.${field.name}`,
+          detail: `${target.name} · ${field.label}`,
+          group: "Relasi",
+        });
+      }
+    }
+  }
+
+  const helpers: Array<{ label: string; insert: string; detail: string; cursorOffset?: number }> = [
+    { label: "concat(...)", insert: "concat()", detail: "Gabungkan beberapa nilai menjadi teks", cursorOffset: 7 },
+    { label: "upper()", insert: "upper()", detail: "Ubah teks menjadi huruf besar", cursorOffset: 6 },
+    { label: "lower()", insert: "lower()", detail: "Ubah teks menjadi huruf kecil", cursorOffset: 6 },
+    { label: "trim()", insert: "trim()", detail: "Hapus spasi di awal dan akhir teks", cursorOffset: 5 },
+    { label: "round(nilai, digit)", insert: "round()", detail: "Bulatkan angka", cursorOffset: 6 },
+    { label: "number(nilai)", insert: "number()", detail: "Ubah nilai menjadi angka", cursorOffset: 7 },
+    { label: "string(nilai)", insert: "string()", detail: "Ubah nilai menjadi teks", cursorOffset: 7 },
+    { label: "coalesce(...)", insert: "coalesce()", detail: "Ambil nilai pertama yang tidak kosong", cursorOffset: 9 },
+    { label: "lookup(tabel, kunci, nilai)", insert: 'lookup("", "", )', detail: "Ambil baris dari tabel lain berdasarkan field kunci", cursorOffset: 8 },
+  ];
+  for (const helper of helpers) {
+    suggestions.push({ ...helper, group: "Fungsi" });
+  }
+
+  for (const table of tables) {
+    if (table.fields.length === 0) continue;
+    const keyField =
+      table.fields.find((field) => ["kode", "id", "key"].includes(field.name))?.name ??
+      table.fields[0].name;
+    const valueField =
+      table.fields.find((field) => ["nama", "name", "label"].includes(field.name))?.name ??
+      table.fields[1]?.name ??
+      table.fields[0].name;
+    suggestions.push({
+      label: `lookup ${table.name}`,
+      insert: `lookup("${table.slug}", "${keyField}", ${valueField})`,
+      detail: `Ambil ${valueField} dari ${table.name} berdasarkan ${keyField}`,
+      group: "Lookup tabel",
+    });
+  }
+
+  const filtered = normalizedQuery
+    ? suggestions.filter(
+        (item) =>
+          item.label.toLowerCase().includes(normalizedQuery) ||
+          item.insert.toLowerCase().includes(normalizedQuery) ||
+          item.detail.toLowerCase().includes(normalizedQuery),
+      )
+    : suggestions;
+
+  const seen = new Set<string>();
+  const unique: OperationSuggestion[] = [];
+  for (const item of filtered) {
+    const key = `${item.group}\u0000${item.insert}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+  }
+  return unique.slice(0, 120);
+}
+
+function OperationCodeEditor({
+  value,
+  onChange,
+  currentFields,
+  excludeFieldId,
+  tables,
+  relations,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  currentFields: GlobalField[];
+  excludeFieldId?: string;
+  tables: OperationTableDefinition[];
+  relations: FieldRelation[];
+}) {
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [suggestionState, setSuggestionState] = useState<{
+    start: number;
+    end: number;
+    query: string;
+  } | null>(null);
+  const [selectedIndex, setSelectedIndex] = useState(0);
+
+  const suggestions = suggestionState
+    ? getOperationSuggestions(
+        suggestionState.query,
+        currentFields,
+        excludeFieldId,
+        tables,
+        relations,
+      )
+    : [];
+  const safeIndex =
+    suggestions.length === 0 ? 0 : Math.min(selectedIndex, suggestions.length - 1);
+
+  const groupedSuggestions = useMemo(() => {
+    const groups = new Map<string, Array<{ item: OperationSuggestion; index: number }>>();
+    suggestions.forEach((item, index) => {
+      const list = groups.get(item.group) ?? [];
+      list.push({ item, index });
+      groups.set(item.group, list);
+    });
+    return [...groups.entries()];
+  }, [suggestions]);
+
+  const openSuggestionsAtCursor = () => {
+    const textarea = textareaRef.current;
+    const position = textarea?.selectionStart ?? value.length;
+    const end = textarea?.selectionEnd ?? position;
+    const before = value.slice(0, position);
+    const match = /[A-Za-z_][A-Za-z0-9_.]*$/.exec(before);
+    const query = match?.[0] ?? "";
+    setSuggestionState({ start: position - query.length, end, query });
+    setSelectedIndex(0);
+  };
+
+  const insertSuggestion = (suggestion: OperationSuggestion) => {
+    if (!suggestionState) return;
+    const next =
+      value.slice(0, suggestionState.start) +
+      suggestion.insert +
+      value.slice(suggestionState.end);
+    onChange(next);
+    setSuggestionState(null);
+    setSelectedIndex(0);
+    requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      const cursor = suggestionState.start + (suggestion.cursorOffset ?? suggestion.insert.length);
+      textarea.focus();
+      textarea.setSelectionRange(cursor, cursor);
+    });
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((event.ctrlKey || event.metaKey) && (event.code === "Space" || event.key === " ")) {
+      event.preventDefault();
+      openSuggestionsAtCursor();
+      return;
+    }
+
+    if (!suggestionState || suggestions.length === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setSelectedIndex((safeIndex + 1) % suggestions.length);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setSelectedIndex((safeIndex - 1 + suggestions.length) % suggestions.length);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setSuggestionState(null);
+      return;
+    }
+    if (event.key === "Enter" || event.key === "Tab") {
+      event.preventDefault();
+      insertSuggestion(suggestions[safeIndex]);
+    }
+  };
+
+  return (
+    <div className="mt-1.5">
+      <textarea
+        ref={textareaRef}
+        value={value}
+        onChange={(event) => {
+          onChange(event.target.value);
+          if (suggestionState) setSuggestionState(null);
+        }}
+        onKeyDown={handleKeyDown}
+        onBlur={() => setSuggestionState(null)}
+        rows={5}
+        spellCheck={false}
+        placeholder='concat(nama, " - ", nip)'
+        aria-label="Ekspresi operasi"
+        className="min-h-[112px] w-full resize-y rounded-[6px] border border-line bg-canvas px-2.5 py-2 font-mono text-[12px] leading-relaxed text-ink placeholder:text-faint focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/15"
+      />
+      <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10.5px] text-faint">
+        <span>
+          Tekan <kbd className="rounded border border-line bg-warm px-1">Ctrl</kbd>+
+          <kbd className="rounded border border-line bg-warm px-1">Spasi</kbd> untuk saran field,
+          relasi, dan fungsi.
+        </span>
+        <button
+          type="button"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={openSuggestionsAtCursor}
+          className="rounded-[3px] px-1.5 py-0.5 font-medium text-brand hover:bg-warm"
+        >
+          Saran
+        </button>
+      </div>
+      {suggestionState ? (
+        <div className="mt-1.5 max-h-56 overflow-y-auto rounded-[6px] border border-line bg-canvas shadow-sm">
+          {suggestions.length === 0 ? (
+            <p className="px-2.5 py-2 text-[11px] text-faint">Tidak ada saran yang cocok.</p>
+          ) : (
+            groupedSuggestions.map(([group, items]) => (
+              <div key={group} className="border-b border-line last:border-b-0">
+                <div className="bg-warm/70 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.05em] text-faint">
+                  {group}
+                </div>
+                {items.map(({ item, index }) => (
+                  <button
+                    key={`${group}:${item.insert}`}
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseEnter={() => setSelectedIndex(index)}
+                    onClick={() => insertSuggestion(item)}
+                    className={`flex w-full items-center justify-between gap-3 px-2.5 py-1 text-left text-[11.5px] ${
+                      index === safeIndex ? "bg-brand/10 text-ink" : "text-muted hover:bg-warm"
+                    }`}
+                  >
+                    <span className="min-w-0 truncate font-mono">{item.label}</span>
+                    <span className="shrink-0 truncate text-[10.5px] text-faint">{item.detail}</span>
+                  </button>
+                ))}
+              </div>
+            ))
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function FieldDialog({
   open,
   field,
+  fields: currentFields,
   tableId,
+  operationTables,
   onClose,
   onSaved,
 }: {
   open: boolean;
   field: GlobalField | null;
+  fields: GlobalField[];
   tableId: string;
+  operationTables: OperationTableDefinition[];
   onClose: () => void;
   onSaved: (field: GlobalField, mode: "create" | "update") => void;
 }) {
@@ -1438,6 +1760,10 @@ function FieldDialog({
   const [type, setType] = useState<GlobalFieldType>(field?.type ?? "text");
   const [options, setOptions] = useState(field?.options.join(", ") ?? "");
   const [required, setRequired] = useState(field?.required ?? false);
+  const [code, setCode] = useState(field?.config.code ?? "");
+  const [relations, setRelations] = useState<FieldRelation[]>(
+    field?.config.relations.map((relation) => ({ ...relation })) ?? [],
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [autoName, setAutoName] = useState(!field);
@@ -1452,9 +1778,49 @@ function FieldDialog({
     setType(field?.type ?? "text");
     setOptions(field?.options.join(", ") ?? "");
     setRequired(field?.required ?? false);
+    setCode(field?.config.code ?? "");
+    setRelations(field?.config.relations.map((relation) => ({ ...relation })) ?? []);
     setAutoName(!field);
     setError(null);
   }
+
+  const localFields = currentFields.filter((item) => item.id !== field?.id);
+
+  const updateRelation = (index: number, patch: Partial<FieldRelation>) => {
+    setRelations((current) =>
+      current.map((item, itemIndex) => (itemIndex === index ? { ...item, ...patch } : item)),
+    );
+  };
+
+  const addRelation = () => {
+    setRelations((current) => [
+      ...current,
+      {
+        alias: "",
+        tableId: "",
+        localField: localFields[0]?.name ?? "",
+        targetField: "",
+      },
+    ]);
+  };
+
+  const handleRelationTable = (index: number, nextTableId: string) => {
+    setRelations((current) =>
+      current.map((item, itemIndex) => {
+        if (itemIndex !== index) return item;
+        const target = operationTables.find((entry) => entry.id === nextTableId);
+        return {
+          ...item,
+          tableId: nextTableId,
+          localField: item.localField || localFields[0]?.name || "",
+          targetField:
+            target?.fields.find((entry) => entry.name === item.targetField)?.name ??
+            target?.fields[0]?.name ??
+            "",
+        };
+      }),
+    );
+  };
 
   const submit = async () => {
     const finalName = autoName
@@ -1476,6 +1842,29 @@ function FieldDialog({
       return;
     }
 
+    const cleanRelations = relations.map((relation) => ({
+      alias: relation.alias.trim(),
+      tableId: relation.tableId.trim(),
+      localField: relation.localField.trim(),
+      targetField: relation.targetField.trim(),
+    }));
+
+    if (type === "operation") {
+      if (!code.trim()) {
+        setError("Kode operasi wajib diisi.");
+        return;
+      }
+      if (
+        cleanRelations.some(
+          (relation) =>
+            !relation.alias || !relation.tableId || !relation.localField || !relation.targetField,
+        )
+      ) {
+        setError("Lengkapi alias, tabel, field lokal, dan field target pada semua relasi.");
+        return;
+      }
+    }
+
     setLoading(true);
     setError(null);
     try {
@@ -1488,11 +1877,17 @@ function FieldDialog({
             name: finalName,
             label: label.trim(),
             type,
-            required,
-            options: options
-              .split(",")
-              .map((option) => option.trim())
-              .filter(Boolean),
+            required: type === "operation" ? false : required,
+            options:
+              type === "select"
+                ? options
+                    .split(",")
+                    .map((option) => option.trim())
+                    .filter(Boolean)
+                : [],
+            ...(type === "operation"
+              ? { config: { code: code.trim(), relations: cleanRelations } }
+              : {}),
           }),
         },
       );
@@ -1529,7 +1924,7 @@ function FieldDialog({
         </>
       }
     >
-      <div className="flex flex-col gap-3">
+      <div className="flex max-h-[68vh] flex-col gap-3 overflow-y-auto pr-1">
         <TextField
           label="Label"
           required
@@ -1569,7 +1964,11 @@ function FieldDialog({
             <label className="text-[12px] font-medium text-muted">Tipe</label>
             <Select
               value={type}
-              onChange={(event) => setType(event.target.value as GlobalFieldType)}
+              onChange={(event) => {
+                const nextType = event.target.value as GlobalFieldType;
+                setType(nextType);
+                if (nextType === "operation") setRequired(false);
+              }}
               className="mt-1.5"
             >
               {FIELD_TYPES.map((item) => (
@@ -1580,12 +1979,153 @@ function FieldDialog({
             </Select>
           </div>
           <div className="flex items-end pb-2">
-            <label className="flex items-center gap-2 text-[12px] text-muted">
-              <Checkbox checked={required} onChange={(event) => setRequired(event.target.checked)} />
-              Wajib diisi
+            <label
+              className={`flex items-center gap-2 text-[12px] text-muted ${
+                type === "operation" ? "cursor-not-allowed opacity-60" : ""
+              }`}
+            >
+              <Checkbox
+                checked={type === "operation" ? false : required}
+                disabled={type === "operation"}
+                onChange={(event) => setRequired(event.target.checked)}
+              />
+              {type === "operation" ? "Wajib diisi (tidak berlaku)" : "Wajib diisi"}
             </label>
           </div>
         </div>
+        {type === "operation" ? (
+          <div className="flex flex-col gap-2.5">
+            <div>
+              <label className="text-[12px] font-medium text-muted">Ekspresi operasi</label>
+              <OperationCodeEditor
+                value={code}
+                onChange={setCode}
+                currentFields={currentFields}
+                excludeFieldId={field?.id}
+                tables={operationTables}
+                relations={relations}
+              />
+              <p className="mt-1 text-[10.5px] text-faint">
+                Contoh: <code>concat(nama, &quot; - &quot;, nip)</code>,{" "}
+                <code>jumlah * harga</code>, <code>rel.unit.nama</code>, atau{" "}
+                <code>lookup(&quot;unit_kerja&quot;, &quot;kode&quot;, kode_unit).nama</code>.
+              </p>
+            </div>
+            <div className="rounded-[6px] border border-line bg-warm/30 p-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-[12px] font-medium text-muted">Relasi tabel</div>
+                  <p className="text-[10.5px] text-faint">
+                    Akses baris pertama yang cocok lewat <code>rel.alias.field</code>.
+                  </p>
+                </div>
+                <Button size="xs" variant="secondary" type="button" onClick={addRelation}>
+                  <Plus className="h-3 w-3" />
+                  Relasi
+                </Button>
+              </div>
+              {relations.length === 0 ? (
+                <p className="mt-2 text-[11px] text-faint">
+                  Opsional. Tambahkan relasi untuk mengambil nilai dari tabel lain.
+                </p>
+              ) : (
+                <div className="mt-2 flex flex-col gap-2">
+                  {relations.map((relation, index) => {
+                    const targetTable = operationTables.find(
+                      (item) => item.id === relation.tableId,
+                    );
+                    return (
+                      <div
+                        key={index}
+                        className="rounded-[5px] border border-line bg-canvas p-2"
+                      >
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          <label className="flex flex-col gap-1 text-[10.5px] font-medium text-faint">
+                            Alias
+                            <Input
+                              value={relation.alias}
+                              onChange={(event) =>
+                                updateRelation(index, { alias: event.target.value })
+                              }
+                              placeholder="unit"
+                              className="h-8 font-mono text-[11.5px]"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-1 text-[10.5px] font-medium text-faint">
+                            Tabel target
+                            <Select
+                              value={relation.tableId}
+                              onChange={(event) =>
+                                handleRelationTable(index, event.target.value)
+                              }
+                              className="h-8 text-[11.5px]"
+                            >
+                              <option value="">Pilih tabel…</option>
+                              {operationTables.map((item) => (
+                                <option key={item.id} value={item.id}>
+                                  {item.name}
+                                </option>
+                              ))}
+                            </Select>
+                          </label>
+                          <label className="flex flex-col gap-1 text-[10.5px] font-medium text-faint">
+                            Field tabel ini
+                            <Select
+                              value={relation.localField}
+                              onChange={(event) =>
+                                updateRelation(index, { localField: event.target.value })
+                              }
+                              className="h-8 text-[11.5px]"
+                            >
+                              <option value="">Pilih field…</option>
+                              {localFields.map((item) => (
+                                <option key={item.id} value={item.name}>
+                                  {item.label} ({item.name})
+                                </option>
+                              ))}
+                            </Select>
+                          </label>
+                          <label className="flex flex-col gap-1 text-[10.5px] font-medium text-faint">
+                            Field tabel target
+                            <Select
+                              value={relation.targetField}
+                              onChange={(event) =>
+                                updateRelation(index, { targetField: event.target.value })
+                              }
+                              disabled={!targetTable}
+                              className="h-8 text-[11.5px]"
+                            >
+                              <option value="">Pilih field…</option>
+                              {(targetTable?.fields ?? []).map((item) => (
+                                <option key={item.name} value={item.name}>
+                                  {item.label} ({item.name})
+                                </option>
+                              ))}
+                            </Select>
+                          </label>
+                        </div>
+                        <div className="mt-1.5 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRelations((current) =>
+                                current.filter((_, itemIndex) => itemIndex !== index),
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-[3px] px-1.5 py-0.5 text-[10.5px] font-medium text-danger hover:bg-danger-soft"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Hapus relasi
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : null}
         {type === "select" ? (
           <Field label="Pilihan (pisahkan dengan koma)" hint="mis. PNS, PPPK, Honorer">
             <Input value={options} onChange={(event) => setOptions(event.target.value)} />
@@ -1613,6 +2153,56 @@ function AddRecordDialog({
   const [values, setValues] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [previewValues, setPreviewValues] = useState<Record<string, string | number>>({});
+  const [previewErrors, setPreviewErrors] = useState<Record<string, string>>({});
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const hasOperationFields = fields.some((field) => field.type === "operation");
+
+  useEffect(() => {
+    if (!open || !hasOperationFields) {
+      setPreviewValues({});
+      setPreviewErrors({});
+      setPreviewLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setPreviewLoading(true);
+      try {
+        const response = await fetch(`/api/tables/${tableId}/operations/preview`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ data: values }),
+          signal: controller.signal,
+        });
+        const payload = (await response.json()) as {
+          values?: Record<string, string | number>;
+          errors?: Record<string, string>;
+        };
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          setPreviewValues({});
+          setPreviewErrors({});
+          return;
+        }
+        setPreviewValues(payload.values ?? {});
+        setPreviewErrors(payload.errors ?? {});
+      } catch {
+        if (!controller.signal.aborted) {
+          setPreviewValues({});
+          setPreviewErrors({});
+        }
+      } finally {
+        if (!controller.signal.aborted) setPreviewLoading(false);
+      }
+    }, 250);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [open, hasOperationFields, tableId, values]);
 
   const submit = async () => {
     setLoading(true);
@@ -1659,13 +2249,41 @@ function AddRecordDialog({
         {fields.map((field) => (
           <div
             key={field.id}
-            className={field.type === "rich_text" || field.type === "longtext" ? "sm:col-span-2" : undefined}
+            className={
+              field.type === "rich_text" ||
+              field.type === "longtext" ||
+              field.type === "operation"
+                ? "sm:col-span-2"
+                : undefined
+            }
           >
             <label className="text-[12px] font-medium text-muted">
               {field.label}
-              {field.required ? <span className="ml-0.5 text-danger">*</span> : null}
+              {field.type === "operation" ? (
+                <span className="ml-1 text-[10.5px] font-normal text-faint">otomatis</span>
+              ) : field.required ? (
+                <span className="ml-0.5 text-danger">*</span>
+              ) : null}
             </label>
-            {field.type === "select" ? (
+            {field.type === "operation" ? (
+              <div
+                className="mt-1.5 min-h-9 rounded-[6px] border border-line bg-warm/50 px-2.5 py-2 text-[13px] text-muted"
+                aria-readonly="true"
+              >
+                {previewLoading && previewValues[field.name] === undefined ? (
+                  <span className="text-faint">Menghitung…</span>
+                ) : (
+                  <span className="block whitespace-pre-wrap break-words">
+                    {previewValues[field.name] === undefined || previewValues[field.name] === ""
+                      ? "—"
+                      : String(previewValues[field.name])}
+                  </span>
+                )}
+                {previewErrors[field.name] ? (
+                  <p className="mt-1 text-[11.5px] text-danger">{previewErrors[field.name]}</p>
+                ) : null}
+              </div>
+            ) : field.type === "select" ? (
               <Select
                 value={values[field.name] ?? ""}
                 onChange={(event) =>
