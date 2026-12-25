@@ -23,6 +23,8 @@ interface DialogProps {
   size?: keyof typeof SIZES;
   className?: string;
   hideClose?: boolean;
+  fullscreen?: boolean;
+  headerActions?: ReactNode;
 }
 
 export function Dialog({
@@ -35,6 +37,8 @@ export function Dialog({
   size = "md",
   className,
   hideClose,
+  fullscreen = false,
+  headerActions,
 }: DialogProps) {
   const titleId = useId();
   const descriptionId = useId();
@@ -70,7 +74,14 @@ export function Dialog({
   if (!open || typeof document === "undefined") return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 sm:items-center sm:p-6">
+    <div
+      className={cn(
+        "fixed inset-0 z-50 flex justify-center",
+        fullscreen
+          ? "items-stretch overflow-hidden p-0"
+          : "items-start overflow-y-auto p-4 sm:items-center sm:p-6",
+      )}
+    >
       <button
         type="button"
         aria-label="Tutup dialog"
@@ -86,12 +97,19 @@ export function Dialog({
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
         className={cn(
-          "relative z-10 w-full rounded-[12px] border border-line bg-canvas shadow-[var(--shadow-deep)] animate-in focus:outline-none",
-          SIZES[size],
+          "relative z-10 w-full border border-line bg-canvas shadow-[var(--shadow-deep)] animate-in focus:outline-none",
+          fullscreen
+            ? "flex h-full max-w-none flex-col rounded-none border-0 shadow-none"
+            : cn("rounded-[12px]", SIZES[size]),
           className,
         )}
       >
-        <div className="flex items-start justify-between gap-4 px-5 pt-4">
+        <div
+          className={cn(
+            "flex items-start justify-between gap-4 px-5",
+            fullscreen ? "shrink-0 border-b border-line py-3" : "pt-4",
+          )}
+        >
           <div className="min-w-0">
             <h2 id={titleId} className="text-[15px] font-semibold tracking-[-0.01em] text-ink">
               {title}
@@ -102,20 +120,37 @@ export function Dialog({
               </p>
             ) : null}
           </div>
-          {hideClose ? null : (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Tutup"
-              className="-mr-1 rounded-[4px] p-1 text-faint transition-colors hover:bg-warm hover:text-ink"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
+          <div className="flex shrink-0 items-center gap-1">
+            {headerActions}
+            {hideClose ? null : (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Tutup"
+                className="-mr-1 rounded-[4px] p-1 text-faint transition-colors hover:bg-warm hover:text-ink"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
         </div>
-        {children ? <div className="px-5 py-4">{children}</div> : null}
+        {children ? (
+          <div
+            className={cn(
+              "px-5 py-4",
+              fullscreen ? "min-h-0 flex-1 overflow-y-auto" : undefined,
+            )}
+          >
+            {children}
+          </div>
+        ) : null}
         {footer ? (
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line px-5 py-3">
+          <div
+            className={cn(
+              "flex flex-wrap items-center justify-end gap-2 border-t border-line px-5 py-3",
+              fullscreen ? "shrink-0" : undefined,
+            )}
+          >
             {footer}
           </div>
         ) : null}

@@ -2,16 +2,28 @@ import type { DocumentContent, PageConfig, Condition } from "@/lib/documents/typ
 import type { UserRole } from "@/lib/auth";
 import { parseJson } from "@database";
 
+export type RecordInputMode = "all" | "steps";
+
 export interface GlobalTable {
   id: string;
   name: string;
   slug: string;
   description: string;
   icon: string;
+  recordInputMode: RecordInputMode;
   createdAt: string;
   updatedAt: string;
   fieldCount?: number;
   recordCount?: number;
+}
+
+export interface FieldGroup {
+  id: string;
+  tableId: string;
+  name: string;
+  position: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export type GlobalFieldType =
@@ -46,9 +58,14 @@ export interface OperationConfig {
   code: string;
   relations: FieldRelation[];
   relation?: RelationFieldConfig;
+  description: string;
 }
 
-export const EMPTY_OPERATION_CONFIG: OperationConfig = { code: "", relations: [] };
+export const EMPTY_OPERATION_CONFIG: OperationConfig = {
+  code: "",
+  relations: [],
+  description: "",
+};
 
 export interface GlobalField {
   id: string;
@@ -59,6 +76,7 @@ export interface GlobalField {
   options: string[];
   required: boolean;
   position: number;
+  groupId: string | null;
   config: OperationConfig;
 }
 
@@ -226,10 +244,22 @@ export function mapTable(row: Record<string, unknown>): GlobalTable {
     slug: String(row.slug),
     description: String(row.description ?? ""),
     icon: String(row.icon ?? "table"),
+    recordInputMode: row.record_input_mode === "steps" ? "steps" : "all",
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     fieldCount: row.field_count === undefined ? undefined : Number(row.field_count),
     recordCount: row.record_count === undefined ? undefined : Number(row.record_count),
+  };
+}
+
+export function mapFieldGroup(row: Record<string, unknown>): FieldGroup {
+  return {
+    id: String(row.id),
+    tableId: String(row.table_id),
+    name: String(row.name),
+    position: Number(row.position),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
   };
 }
 
@@ -240,6 +270,7 @@ function mapOperationConfig(raw: unknown): OperationConfig {
       : (raw as Partial<OperationConfig> | null | undefined) ?? {};
   return {
     code: typeof parsed.code === "string" ? parsed.code : "",
+    description: typeof parsed.description === "string" ? parsed.description : "",
     relations: Array.isArray(parsed.relations)
       ? parsed.relations
           .filter((item): item is FieldRelation => Boolean(item) && typeof item === "object")
@@ -274,6 +305,7 @@ export function mapField(row: Record<string, unknown>): GlobalField {
     options: parseJson<string[]>(row.options as string, []),
     required: Boolean(row.required),
     position: Number(row.position),
+    groupId: row.group_id ? String(row.group_id) : null,
     config: mapOperationConfig(row.config),
   };
 }

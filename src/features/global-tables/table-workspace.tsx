@@ -28,12 +28,14 @@ import {
   X,
 } from "lucide-react";
 import type {
+  FieldGroup,
   FieldRelation,
   FieldValue,
   GlobalField,
   GlobalFieldType,
   GlobalRecord,
   GlobalTable,
+  RecordInputMode,
   RelationSourceTable,
 } from "@/lib/entities";
 import { formatDateTime, formatRelative } from "@/lib/utils";
@@ -49,7 +51,9 @@ import { useToast } from "@/components/ui/toast";
 import { NewTableButton } from "./new-table-button";
 import { RichTextEditor } from "@/components/editor/rich-text-editor";
 import DOMPurify from "isomorphic-dompurify";
-import { RelationPickerDialog, RelationValueInput } from "./relation-picker";
+import { RelationValueInput } from "./relation-picker";
+import { RecordFormDialog } from "./record-form-dialog";
+import { StructureSettingsDialog } from "./structure-settings-dialog";
 import {
   INTERNAL_RELATION_ID_FIELD,
   fieldRelationConfig,
@@ -166,6 +170,7 @@ const FIELD_TYPES: Array<{ value: GlobalFieldType; label: string }> = [
 export function TableWorkspace({
   table,
   fields: initialFields,
+  groups: initialGroups,
   records: initialRecords,
   deletedRecords: initialDeletedRecords,
   tables,
@@ -175,6 +180,7 @@ export function TableWorkspace({
 }: {
   table: GlobalTable;
   fields: GlobalField[];
+  groups: FieldGroup[];
   records: GlobalRecord[];
   deletedRecords: GlobalRecord[];
   tables: GlobalTable[];
@@ -188,6 +194,8 @@ export function TableWorkspace({
   const [name, setName] = useState(table.name);
   const [description, setDescription] = useState(table.description);
   const [fields, setFields] = useState(initialFields);
+  const [groups, setGroups] = useState(initialGroups);
+  const [inputMode, setInputMode] = useState<RecordInputMode>(table.recordInputMode);
   const [records, setRecords] = useState(initialRecords);
   const [deletedRecords, setDeletedRecords] = useState(initialDeletedRecords);
   const [tab, setTab] = useState<Tab>("structure");
@@ -221,6 +229,7 @@ export function TableWorkspace({
   const [detailRecord, setDetailRecord] = useState<GlobalRecord | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [structureSettingsOpen, setStructureSettingsOpen] = useState(false);
   const [fieldDialog, setFieldDialog] = useState<{ open: boolean; field: GlobalField | null }>({
     open: false,
     field: null,
@@ -231,8 +240,16 @@ export function TableWorkspace({
   const [dragOverFieldId, setDragOverFieldId] = useState<string | null>(null);
   const [reorderingFields, setReorderingFields] = useState(false);
   const [deleteTableOpen, setDeleteTableOpen] = useState(false);
-  const [recordDialogOpen, setRecordDialogOpen] = useState(false);
+  const [recordForm, setRecordForm] = useState<{
+    open: boolean;
+    record: GlobalRecord | null;
+  }>({ open: false, record: null });
   const [busy, setBusy] = useState(false);
+
+  const groupNames = useMemo(
+    () => new Map(groups.map((group) => [group.id, group.name])),
+    [groups],
+  );
 
   const dataColumns = useMemo<DataColumn[]>(
     () => [
@@ -413,11 +430,15 @@ export function TableWorkspace({
       const response = await fetch(`/api/tables/${table.id}`, { cache: "no-store" });
       if (!response.ok) return;
       const payload = (await response.json()) as {
+        table?: GlobalTable;
         fields?: GlobalField[];
+        groups?: FieldGroup[];
         records?: GlobalRecord[];
         deletedRecords?: GlobalRecord[];
       };
+      if (payload.table) setInputMode(payload.table.recordInputMode);
       if (payload.fields) setFields(payload.fields);
+      if (payload.groups) setGroups(payload.groups);
       if (payload.records) setRecords(payload.records);
       if (payload.deletedRecords) setDeletedRecords(payload.deletedRecords);
     } catch {
@@ -677,15 +698,26 @@ export function TableWorkspace({
           ]}
         />
         {tab === "structure" ? (
-          <Button
-            size="xs"
-            variant="secondary"
-            disabled={!canEdit}
-            onClick={() => setFieldDialog({ open: true, field: null })}
-          >
-            <Plus className="h-3 w-3" />
-            Field
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={!canEdit}
+              onClick={() => setStructureSettingsOpen(true)}
+            >
+              <Settings2 className="h-3 w-3" />
+              Pengaturan struktur
+            </Button>
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={!canEdit}
+              onClick={() => setFieldDialog({ open: true, field: null })}
+            >
+              <Plus className="h-3 w-3" />
+              Field
+            </Button>
+          </div>
         ) : tab === "data" ? (
           <div className="flex items-center gap-1.5">
             <SearchInput
@@ -709,7 +741,7 @@ export function TableWorkspace({
               size="xs"
               variant="secondary"
               disabled={!canEdit || fields.length === 0}
-              onClick={() => setRecordDialogOpen(true)}
+              onClick={() => setRecordForm({ open: true, record: null })}
             >
               <Plus className="h-3 w-3" />
               Baris
@@ -801,6 +833,18 @@ export function TableWorkspace({
                     </td>
                     <td className="border-b border-line px-3 py-1.5 font-medium text-ink">
                       {field.label}
+                      {field.config.description ? (
+                        <p className="mt-0.5 text-[11px] font-normal text-faint">
+                          {field.config.description}
+                        </p>
+                      ) : null}
+                      {groups.length > 0 || field.groupId ? (
+                        <span className="mt-1 inline-flex max-w-full items-center gap-1 truncate rounded-[3px] bg-warm px-1.5 py-0.5 text-[10px] font-normal text-faint">
+                          {field.groupId
+                            ? groupNames.get(field.groupId) ?? "Grup tidak ditemukan"
+                            : "Tanpa grup"}
+                        </span>
+                      ) : null}
                     </td>
                     <td className="border-b border-line px-3 py-1.5">
                       <code className="rounded-[3px] bg-warm px-1 py-0.5 text-[11px] text-muted">
@@ -1028,15 +1072,26 @@ export function TableWorkspace({
                               <Eye className="h-3.5 w-3.5" />
                             </button>
                             {canEdit ? (
-                              <button
-                                type="button"
-                                onClick={() => setDeleteRecord(record)}
-                                className="rounded-[3px] p-1 text-faint opacity-0 transition-opacity hover:bg-danger-soft hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
-                                aria-label="Hapus baris"
-                                title="Pindahkan ke Recycle Bin"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setRecordForm({ open: true, record })}
+                                  className="rounded-[3px] p-1 text-faint opacity-0 transition-opacity hover:bg-warm hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
+                                  aria-label={`Edit baris ${index + 1}`}
+                                  title="Edit baris"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteRecord(record)}
+                                  className="rounded-[3px] p-1 text-faint opacity-0 transition-opacity hover:bg-danger-soft hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
+                                  aria-label="Hapus baris"
+                                  title="Pindahkan ke Recycle Bin"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </>
                             ) : null}
                           </div>
                         </td>
@@ -1359,6 +1414,7 @@ export function TableWorkspace({
         open={fieldDialog.open}
         field={fieldDialog.field}
         fields={fields}
+        groups={groups}
         tableId={table.id}
         operationTables={operationTables}
         onClose={() => setFieldDialog({ open: false, field: null })}
@@ -1459,18 +1515,42 @@ export function TableWorkspace({
         onClose={() => setDeleteTableOpen(false)}
       />
 
-      <AddRecordDialog
-        open={recordDialogOpen}
+      <StructureSettingsDialog
+        open={structureSettingsOpen}
+        onClose={() => setStructureSettingsOpen(false)}
+        tableId={table.id}
+        inputMode={inputMode}
+        groups={groups}
         fields={fields}
+        onSaved={(updatedTable, updatedGroups) => {
+          setInputMode(updatedTable.recordInputMode);
+          setGroups(updatedGroups);
+          setStructureSettingsOpen(false);
+          router.refresh();
+        }}
+      />
+
+      <RecordFormDialog
+        open={recordForm.open}
+        mode={recordForm.record ? "edit" : "create"}
+        fields={fields}
+        groups={groups}
+        record={recordForm.record}
+        inputMode={inputMode}
         relationSources={relationSources}
-        onClose={() => setRecordDialogOpen(false)}
-        onCreated={(record) => {
-          setRecords((current) => [...current, record]);
-          setRecordDialogOpen(false);
+        tableId={table.id}
+        onClose={() => setRecordForm({ open: false, record: null })}
+        onSaved={(saved, mode) => {
+          setRecords((current) =>
+            mode === "create"
+              ? [...current, saved]
+              : current.map((item) => (item.id === saved.id ? saved : item)),
+          );
+          setRecordForm({ open: false, record: null });
+          toast.success(mode === "create" ? "Baris ditambahkan" : "Baris diperbarui");
           void refreshData();
           router.refresh();
         }}
-        tableId={table.id}
       />
     </div>
   );
@@ -1962,6 +2042,7 @@ function FieldDialog({
   open,
   field,
   fields: currentFields,
+  groups,
   tableId,
   operationTables,
   onClose,
@@ -1970,6 +2051,7 @@ function FieldDialog({
   open: boolean;
   field: GlobalField | null;
   fields: GlobalField[];
+  groups: FieldGroup[];
   tableId: string;
   operationTables: OperationTableDefinition[];
   onClose: () => void;
@@ -1978,6 +2060,10 @@ function FieldDialog({
   const toast = useToast();
   const [label, setLabel] = useState(field?.label ?? "");
   const [name, setName] = useState(field?.name ?? "");
+  const [description, setDescription] = useState(field?.config.description ?? "");
+  const [groupName, setGroupName] = useState(
+    field?.groupId ? groups.find((group) => group.id === field.groupId)?.name ?? "" : "",
+  );
   const [type, setType] = useState<GlobalFieldType>(field?.type ?? "text");
   const [options, setOptions] = useState(field?.options.join(", ") ?? "");
   const [required, setRequired] = useState(field?.required ?? false);
@@ -2005,6 +2091,10 @@ function FieldDialog({
     setLastKey(currentKey);
     setLabel(field?.label ?? "");
     setName(field?.name ?? "");
+    setDescription(field?.config.description ?? "");
+    setGroupName(
+      field?.groupId ? groups.find((group) => group.id === field.groupId)?.name ?? "" : "",
+    );
     setType(field?.type ?? "text");
     setOptions(field?.options.join(", ") ?? "");
     setRequired(field?.required ?? false);
@@ -2131,6 +2221,7 @@ function FieldDialog({
             name: finalName,
             label: label.trim(),
             type,
+            groupName: groupName.trim(),
             required: type === "operation" ? false : required,
             options:
               type === "select"
@@ -2139,19 +2230,20 @@ function FieldDialog({
                     .map((option) => option.trim())
                     .filter(Boolean)
                 : [],
-            ...(type === "operation"
-              ? { config: { code: code.trim(), relations: cleanRelations } }
-              : isRelationFieldType(type)
-                ? {
-                    config: {
+            config: {
+              description: description.trim(),
+              ...(type === "operation"
+                ? { code: code.trim(), relations: cleanRelations }
+                : isRelationFieldType(type)
+                  ? {
                       relation: {
                         targetTableId: relationTableId,
                         valueField: relationValueField,
                         displayField: relationDisplayField,
                       },
-                    },
-                  }
-                : {}),
+                    }
+                  : {}),
+            },
           }),
         },
       );
@@ -2222,6 +2314,59 @@ function FieldDialog({
             placeholder="nama"
             className="mt-1.5 font-mono text-[12px]"
           />
+        </div>
+        <div>
+          <label className="text-[12px] font-medium text-muted">
+            Deskripsi <span className="font-normal text-faint">(opsional)</span>
+          </label>
+          <Textarea
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+            placeholder="Petunjuk singkat untuk field ini"
+            rows={2}
+            maxLength={240}
+            className="mt-1.5"
+          />
+        </div>
+        <div>
+          <label className="text-[12px] font-medium text-muted">
+            Grup field <span className="font-normal text-faint">(opsional)</span>
+          </label>
+          <Input
+            value={groupName}
+            list="field-group-options"
+            onChange={(event) => setGroupName(event.target.value)}
+            placeholder="Pilih grup yang ada atau ketik nama grup baru"
+            maxLength={60}
+            className="mt-1.5"
+          />
+          <datalist id="field-group-options">
+            {groups.map((group) => (
+              <option key={group.id} value={group.name} />
+            ))}
+          </datalist>
+          {groups.length > 0 ? (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {groups.map((group) => (
+                <button
+                  key={group.id}
+                  type="button"
+                  onClick={() => setGroupName(group.name)}
+                  className={`rounded-[3px] border px-1.5 py-0.5 text-[10.5px] transition-colors ${
+                    groupName.trim().toLowerCase() === group.name.toLowerCase()
+                      ? "border-brand bg-brand/10 text-brand"
+                      : "border-line bg-warm/40 text-muted hover:bg-warm"
+                  }`}
+                >
+                  {group.name}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <p className="mt-1 text-[10.5px] text-faint">
+            Kosongkan untuk tanpa grup. Nama grup yang sudah ada akan dipakai ulang secara
+            otomatis.
+          </p>
         </div>
         <div className="grid grid-cols-2 gap-2">
           <div>
@@ -2458,239 +2603,6 @@ function FieldDialog({
           </Field>
         ) : null}
       </div>
-    </Dialog>
-  );
-}
-
-function AddRecordDialog({
-  open,
-  fields,
-  relationSources,
-  tableId,
-  onClose,
-  onCreated,
-}: {
-  open: boolean;
-  fields: GlobalField[];
-  relationSources: RelationSourceTable[];
-  tableId: string;
-  onClose: () => void;
-  onCreated: (record: GlobalRecord) => void;
-}) {
-  const toast = useToast();
-  const [values, setValues] = useState<Record<string, string | string[]>>({});
-  const textValue = (raw: string | string[] | undefined) =>
-    Array.isArray(raw) ? raw.join(", ") : raw ?? "";
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [previewValues, setPreviewValues] = useState<Record<string, string | number>>({});
-  const [previewErrors, setPreviewErrors] = useState<Record<string, string>>({});
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const hasOperationFields = fields.some((field) => field.type === "operation");
-
-  useEffect(() => {
-    if (!open || !hasOperationFields) {
-      setPreviewValues({});
-      setPreviewErrors({});
-      setPreviewLoading(false);
-      return;
-    }
-
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setPreviewLoading(true);
-      try {
-        const response = await fetch(`/api/tables/${tableId}/operations/preview`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ data: values }),
-          signal: controller.signal,
-        });
-        const payload = (await response.json()) as {
-          values?: Record<string, string | number>;
-          errors?: Record<string, string>;
-        };
-        if (controller.signal.aborted) return;
-        if (!response.ok) {
-          setPreviewValues({});
-          setPreviewErrors({});
-          return;
-        }
-        setPreviewValues(payload.values ?? {});
-        setPreviewErrors(payload.errors ?? {});
-      } catch {
-        if (!controller.signal.aborted) {
-          setPreviewValues({});
-          setPreviewErrors({});
-        }
-      } finally {
-        if (!controller.signal.aborted) setPreviewLoading(false);
-      }
-    }, 250);
-
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [open, hasOperationFields, tableId, values]);
-
-  const submit = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await fetch(`/api/tables/${tableId}/records`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ data: values }),
-      });
-      const payload = (await response.json()) as { record?: GlobalRecord; error?: string };
-      if (!response.ok || !payload.record) {
-        setError(payload.error ?? "Gagal menambah baris.");
-        return;
-      }
-      setValues({});
-      onCreated(payload.record);
-      toast.success("Baris ditambahkan");
-    } catch {
-      setError("Koneksi gagal. Coba lagi.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <Dialog
-      open={open}
-      onClose={onClose}
-      title="Baris data baru"
-      size="lg"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Batal
-          </Button>
-          <Button variant="primary" onClick={submit} loading={loading}>
-            Simpan baris
-          </Button>
-        </>
-      }
-    >
-      <div className="grid max-h-[52vh] gap-2.5 overflow-y-auto pr-1 sm:grid-cols-2">
-        {fields.map((field) => (
-          <div
-            key={field.id}
-            className={
-              field.type === "rich_text" ||
-              field.type === "longtext" ||
-              field.type === "operation" ||
-              isRelationFieldType(field.type)
-                ? "sm:col-span-2"
-                : undefined
-            }
-          >
-            <label className="text-[12px] font-medium text-muted">
-              {field.label}
-              {field.type === "operation" ? (
-                <span className="ml-1 text-[10.5px] font-normal text-faint">otomatis</span>
-              ) : field.required ? (
-                <span className="ml-0.5 text-danger">*</span>
-              ) : null}
-            </label>
-            {isRelationFieldType(field.type) ? (
-              <RelationValueInput
-                field={field}
-                value={
-                  values[field.name] ??
-                  (field.type === "relation_multiple" ? [] : null)
-                }
-                sources={relationSources}
-                onChange={(next) =>
-                  setValues((current) => ({
-                    ...current,
-                    [field.name]: next === null ? "" : next,
-                  }))
-                }
-                className="mt-1.5 rounded-[6px] border-line bg-canvas"
-              />
-            ) : field.type === "operation" ? (
-              <div
-                className="mt-1.5 min-h-9 rounded-[6px] border border-line bg-warm/50 px-2.5 py-2 text-[13px] text-muted"
-                aria-readonly="true"
-              >
-                {previewLoading && previewValues[field.name] === undefined ? (
-                  <span className="text-faint">Menghitung…</span>
-                ) : (
-                  <span className="block whitespace-pre-wrap break-words">
-                    {previewValues[field.name] === undefined || previewValues[field.name] === ""
-                      ? "—"
-                      : String(previewValues[field.name])}
-                  </span>
-                )}
-                {previewErrors[field.name] ? (
-                  <p className="mt-1 text-[11.5px] text-danger">{previewErrors[field.name]}</p>
-                ) : null}
-              </div>
-            ) : field.type === "select" ? (
-              <Select
-                value={textValue(values[field.name])}
-                onChange={(event) =>
-                  setValues((current) => ({ ...current, [field.name]: event.target.value }))
-                }
-                className="mt-1.5"
-              >
-                <option value="">—</option>
-                {field.options.map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </Select>
-            ) : field.type === "boolean" ? (
-              <label className="mt-2 flex items-center gap-2 text-[12px] text-muted">
-                <Checkbox
-                  checked={textValue(values[field.name]) === "true"}
-                  onChange={(event) =>
-                    setValues((current) => ({
-                      ...current,
-                      [field.name]: event.target.checked ? "true" : "false",
-                    }))
-                  }
-                />
-                Ya
-              </label>
-            ) : field.type === "longtext" ? (
-              <Textarea
-                value={textValue(values[field.name])}
-                onChange={(event) =>
-                  setValues((current) => ({ ...current, [field.name]: event.target.value }))
-                }
-                rows={3}
-                className="mt-1.5"
-              />
-            ) : field.type === "rich_text" ? (
-              <RichTextEditor
-                value={textValue(values[field.name])}
-                onChange={(html) =>
-                  setValues((current) => ({ ...current, [field.name]: html }))
-                }
-                placeholder={`Tulis ${field.label.toLowerCase()}...`}
-                ariaLabel={field.label}
-                className="mt-1.5"
-              />
-            ) : (
-              <Input
-                type={field.type === "date" ? "date" : field.type === "number" ? "number" : field.type === "email" ? "email" : "text"}
-                value={textValue(values[field.name])}
-                onChange={(event) =>
-                  setValues((current) => ({ ...current, [field.name]: event.target.value }))
-                }
-                className="mt-1.5"
-              />
-            )}
-          </div>
-        ))}
-      </div>
-      {error ? <p className="mt-2 text-[11.5px] text-danger">{error}</p> : null}
     </Dialog>
   );
 }

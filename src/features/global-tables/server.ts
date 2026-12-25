@@ -3,8 +3,10 @@ import { ApiError } from "@/lib/http";
 import { createId, getDb, nowIso, parseJson } from "@database";
 import {
   mapField,
+  mapFieldGroup,
   mapGlobalRecord,
   mapTable,
+  type FieldGroup,
   type FieldValue,
   type GlobalField,
   type GlobalFieldType,
@@ -20,6 +22,7 @@ import type {
   fieldUpdateSchema,
   recordInputSchema,
   tableInputSchema,
+  tableStructureSchema,
 } from "./schema";
 import { FIELD_TYPES } from "./schema";
 import {
@@ -42,6 +45,7 @@ type TableInput = z.infer<typeof tableInputSchema>;
 type FieldInput = z.infer<typeof fieldInputSchema>;
 type FieldUpdate = z.infer<typeof fieldUpdateSchema>;
 type FieldReorder = z.infer<typeof fieldReorderSchema>;
+type TableStructureInput = z.infer<typeof tableStructureSchema>;
 type RecordInput = z.infer<typeof recordInputSchema>;
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -60,9 +64,17 @@ export function listTables(): GlobalTable[] {
   return rows.map(mapTable);
 }
 
+export function listFieldGroups(tableId: string): FieldGroup[] {
+  return getDb()
+    .prepare("SELECT * FROM global_field_groups WHERE table_id = ? ORDER BY position, name COLLATE NOCASE")
+    .all(tableId)
+    .map((row) => mapFieldGroup(row as Record<string, unknown>));
+}
+
 export function getTable(tableId: string): {
   table: GlobalTable;
   fields: GlobalField[];
+  groups: FieldGroup[];
   records: GlobalRecord[];
 } | null {
   const row = getDb().prepare("SELECT * FROM global_tables WHERE id = ?").get(tableId) as
@@ -82,7 +94,7 @@ export function getTable(tableId: string): {
     .all(tableId)
     .map((entry) => mapGlobalRecord(entry as Record<string, unknown>));
 
-  return { table: mapTable(row), fields, records };
+  return { table: mapTable(row), fields, groups: listFieldGroups(tableId), records };
 }
 
 export function listDeletedRecords(tableId: string): GlobalRecord[] {
@@ -97,6 +109,31 @@ export function listDeletedRecords(tableId: string): GlobalRecord[] {
 export function getTableSummary(tableId: string): GlobalTable | null {
   const row = getDb().prepare("SELECT * FROM global_tables WHERE id = ?").get(tableId);
   return row ? mapTable(row as Record<string, unknown>) : null;
+}
+
+function resolveFieldGroupId(tableId: string, groupName: string | undefined): string | null {
+  const db = getDb();
+  const name = (groupName ?? "").trim();
+  if (!name) return null;
+  if (name.length > 60) throw new ApiError(422, "Nama grup maksimal 60 karakter.");
+  const existing = db
+    .prepare("SELECT id FROM global_field_groups WHERE table_id = ? AND name = ? COLLATE NOCASE")
+    .get(tableId, name) as { id: string } | undefined;
+  if (existing) return existing.id;
+  const position = (
+    db
+      .prepare(
+        "SELECT COALESCE(MAX(position), -1) + 1 AS next FROM global_field_groups WHERE table_id = ?",
+      )
+      .get(tableId) as { next: number }
+  ).next;
+  const id = createId("grp");
+  const now = nowIso();
+  db.prepare(
+    `INSERT INTO global_field_groups (id, table_id, name, position, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(id, tableId, name, position, now, now);
+  return id;
 }
 
 function uniqueSlug(base: string): string {
@@ -134,6 +171,41 @@ export function updateTable(tableId: string, input: TableInput): GlobalTable {
 
   const table = db.prepare("SELECT * FROM global_tables WHERE id = ?").get(tableId);
   return mapTable(table as Record<string, unknown>);
+}
+
+export function updateTableStructure(
+  tableId: string,
+  input: TableStructureInput,
+): { table: GlobalTable; groups: FieldGroup[] } {
+  const db = getDb();
+  if (!db.prepare("SELECT 1 FROM global_tables WHERE id = ?").get(tableId)) {
+    throw new ApiError(404, "Tabel tidak ditemukan.");
+  }
+  const currentGroups = listFieldGroups(tableId);
+  const currentIds = new Set(currentGroups.map((group) => group.id));
+  const groupIds = input.groupIds;
+  if (
+    groupIds.length !== currentGroups.length ||
+    new Set(groupIds).size !== groupIds.length ||
+    groupIds.some((id) => !currentIds.has(id))
+  ) {
+    throw new ApiError(422, "Daftar urutan grup tidak sesuai dengan grup pada tabel ini.");
+  }
+  const now = nowIso();
+  db.transaction(() => {
+    const update = db.prepare(
+      "UPDATE global_field_groups SET position = ?, updated_at = ? WHERE id = ? AND table_id = ?",
+    );
+    groupIds.forEach((id, index) => update.run(index, now, id, tableId));
+    db.prepare(
+      "UPDATE global_tables SET record_input_mode = ?, updated_at = ? WHERE id = ?",
+    ).run(input.recordInputMode, now, tableId);
+  })();
+  const row = db.prepare("SELECT * FROM global_tables WHERE id = ?").get(tableId);
+  return {
+    table: mapTable(row as Record<string, unknown>),
+    groups: listFieldGroups(tableId),
+  };
 }
 
 export interface TableDependency {
@@ -213,15 +285,17 @@ export function createField(tableId: string, input: FieldInput): GlobalField {
   const id = createId("fld");
   const isOperation = input.type === "operation";
   const isRelation = isRelationType(input.type);
-  let config: GlobalField["config"] = { code: "", relations: [] };
+  const description = input.config?.description ?? "";
+  let config: GlobalField["config"] = { code: "", relations: [], description };
   if (isOperation) {
     config = {
       code: input.config?.code ?? "",
       relations: input.config?.relations ?? [],
+      description,
     };
   } else if (isRelation) {
     const relation = validateRelationConfig(tableId, input.type, input.config?.relation);
-    config = { code: "", relations: [], relation };
+    config = { code: "", relations: [], relation, description };
   }
   const candidate: GlobalField = {
     id,
@@ -232,15 +306,17 @@ export function createField(tableId: string, input: FieldInput): GlobalField {
     options: isOperation || isRelation ? [] : input.options ?? [],
     required: isOperation ? false : input.required ?? false,
     position,
+    groupId: null,
     config,
   };
   if (isOperation) validateOperationFieldCandidate(candidate);
+  candidate.groupId = resolveFieldGroupId(tableId, input.groupName);
   const now = nowIso();
 
   db.transaction(() => {
     db.prepare(
-      `INSERT INTO global_fields (id, table_id, name, label, type, options, required, position, config)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO global_fields (id, table_id, name, label, type, options, required, position, group_id, config)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       tableId,
@@ -250,6 +326,7 @@ export function createField(tableId: string, input: FieldInput): GlobalField {
       JSON.stringify(candidate.options),
       candidate.required ? 1 : 0,
       position,
+      candidate.groupId,
       JSON.stringify(candidate.config),
     );
     db.prepare("UPDATE global_tables SET updated_at = ? WHERE id = ?").run(now, tableId);
@@ -319,17 +396,20 @@ export function updateField(fieldId: string, input: FieldUpdate): GlobalField {
 
   const nextIsOperation = type === "operation";
   const nextIsRelation = isRelationType(type);
+  const nextDescription = input.config?.description ?? existingField.config.description ?? "";
   let nextConfig: GlobalField["config"];
   if (nextIsOperation) {
     if (existingField.type === "operation") {
       nextConfig = {
         code: input.config?.code ?? existingField.config.code,
         relations: input.config?.relations ?? existingField.config.relations,
+        description: nextDescription,
       };
     } else {
       nextConfig = {
         code: input.config?.code ?? "",
         relations: input.config?.relations ?? [],
+        description: nextDescription,
       };
     }
   } else if (nextIsRelation) {
@@ -337,9 +417,9 @@ export function updateField(fieldId: string, input: FieldUpdate): GlobalField {
       input.config?.relation ??
       (isRelationType(existingField.type) ? existingField.config.relation : undefined);
     const relation = validateRelationConfig(existingField.tableId, type, relationInput);
-    nextConfig = { code: "", relations: [], relation };
+    nextConfig = { code: "", relations: [], relation, description: nextDescription };
   } else {
-    nextConfig = { code: "", relations: [] };
+    nextConfig = { code: "", relations: [], description: nextDescription };
   }
   const candidate: GlobalField = {
     id: fieldId,
@@ -350,10 +430,15 @@ export function updateField(fieldId: string, input: FieldUpdate): GlobalField {
     options: nextIsOperation || nextIsRelation ? [] : input.options ?? existingField.options,
     required: nextIsOperation ? false : input.required ?? existingField.required,
     position: input.position ?? existingField.position,
+    groupId: existingField.groupId,
     config: nextConfig,
   };
 
   if (nextIsOperation) validateOperationFieldCandidate(candidate);
+  candidate.groupId =
+    input.groupName === undefined
+      ? existingField.groupId
+      : resolveFieldGroupId(existingField.tableId, input.groupName);
 
   const previousRelation = existingField.config.relation;
   const nextRelation = nextConfig.relation;
@@ -393,7 +478,7 @@ export function updateField(fieldId: string, input: FieldUpdate): GlobalField {
       }
 
       db.prepare(
-        `UPDATE global_fields SET name = ?, label = ?, type = ?, options = ?, required = ?, position = ?, config = ?
+        `UPDATE global_fields SET name = ?, label = ?, type = ?, options = ?, required = ?, position = ?, group_id = ?, config = ?
          WHERE id = ?`,
       ).run(
         candidate.name,
@@ -402,6 +487,7 @@ export function updateField(fieldId: string, input: FieldUpdate): GlobalField {
         JSON.stringify(candidate.options),
         candidate.required ? 1 : 0,
         candidate.position,
+        candidate.groupId,
         JSON.stringify(candidate.config),
         fieldId,
       );

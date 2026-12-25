@@ -35,6 +35,7 @@ export default async function TableDetailPage({
     <TableWorkspace
       table={result.table}
       fields={result.fields}
+      groups={result.groups}
       records={result.records}
       deletedRecords={listDeletedRecords(id)}
       tables={listTables()}

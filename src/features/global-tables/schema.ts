@@ -36,6 +36,11 @@ export const operationConfigSchema = z.object({
   code: z.string().max(4000, "Kode operasi maksimal 4000 karakter.").default(""),
   relations: z.array(operationRelationSchema).max(20).default([]),
   relation: relationFieldConfigSchema.optional(),
+  description: z
+    .string()
+    .trim()
+    .max(240, "Deskripsi maksimal 240 karakter.")
+    .optional(),
 });
 
 export const tableInputSchema = z.object({
@@ -55,6 +60,11 @@ export const fieldInputSchema = z.object({
   type: z.enum(FIELD_TYPES),
   options: z.array(z.string().trim().min(1).max(80)).max(40).default([]),
   required: z.boolean().default(false),
+  groupName: z
+    .string()
+    .trim()
+    .max(60, "Nama grup maksimal 60 karakter.")
+    .optional(),
   config: operationConfigSchema.optional(),
 });
 
@@ -64,6 +74,11 @@ export const fieldUpdateSchema = fieldInputSchema.partial().extend({
 
 export const fieldReorderSchema = z.object({
   fieldIds: z.array(z.string().trim().min(1)).min(1, "Urutan field wajib diisi.").max(500),
+});
+
+export const tableStructureSchema = z.object({
+  recordInputMode: z.enum(["all", "steps"]),
+  groupIds: z.array(z.string().trim().min(1)).max(500),
 });
 
 export const recordValueSchema = z.union([
