@@ -444,6 +444,51 @@
   outline-offset: 2px;
 }
 
+/* ------------------------------------------------ rich text: data variable */
+
+.rte-content .rte-variable-view {
+  position: relative;
+  display: inline;
+  border: 1px dashed transparent;
+  border-radius: 3px;
+  padding: 0 1px;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.rte-content .rte-variable-view:hover,
+.rte-content .rte-variable-view.ProseMirror-selectednode {
+  border-color: rgba(0, 117, 222, 0.5);
+  background: #e6f3ff;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.rte-content .rte-variable-view:hover::after,
+.rte-content .rte-variable-view.ProseMirror-selectednode::after {
+  content: attr(data-label);
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 4px);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #0075de;
+  color: #ffffff;
+  font-family: var(--font-sans);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.ProseMirror[contenteditable="false"] .rte-variable-view::after {
+  display: none !important;
+}
+
 .tiptap p.is-editor-empty:first-child::before {
   content: attr(data-placeholder);
   color: #b3aea8;

@@ -23,6 +23,15 @@ export interface TableOption {
   fields: TableFieldOption[];
 }
 
+/** Global table with its rows, used by the rich text editor variable picker. */
+export interface EditorDataTable {
+  id: string;
+  name: string;
+  slug: string;
+  fields: TableFieldOption[];
+  records: Array<Record<string, string>>;
+}
+
 export interface LetterFieldOption {
   key: string;
   label: string;

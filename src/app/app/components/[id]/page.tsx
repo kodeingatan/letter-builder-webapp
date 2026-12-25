@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
 import { getComponent, listComponents } from "@/features/components/server";
-import { tablesWithFields } from "@/features/global-tables/server";
+import { listRecordsForTable, tablesWithFields } from "@/features/global-tables/server";
+import { formatPrimitive } from "@/lib/documents/engine";
 import { listAllLetterFields } from "@/features/administrasi/fields";
 import { ComponentWorkspace } from "@/features/components/component-workspace";
 
@@ -28,6 +29,17 @@ export default async function ComponentEditorPage({
   const user = await getCurrentUser();
 
   const summary = listComponents().find((item) => item.id === component.id);
+  const tables = tablesWithFields();
+  const dataTables = tables.map((table) => ({
+    ...table,
+    records: listRecordsForTable(table.id).map((record) => {
+      const row: Record<string, string> = {};
+      for (const field of table.fields) {
+        row[field.name] = formatPrimitive(record.data[field.name]);
+      }
+      return row;
+    }),
+  }));
 
   return (
     <ComponentWorkspace
@@ -41,7 +53,8 @@ export default async function ComponentEditorPage({
         usageCount: item.usageCount,
         blocks: item.content.blocks,
       }))}
-      tables={tablesWithFields()}
+      tables={tables}
+      dataTables={dataTables}
       letterFields={listAllLetterFields().map((field) => ({
         key: field.key,
         label: field.label,

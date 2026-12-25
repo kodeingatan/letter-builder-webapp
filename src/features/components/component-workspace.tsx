@@ -16,6 +16,7 @@ import { DrawerEmpty, DrawerItem, RightDrawer } from "@/components/ui/drawer";
 import { PageHeader, SearchInput } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { RichTextEditor } from "@/components/editor/rich-text-editor";
+import type { EditorDataTable } from "@/components/editor/types";
 import { formatRelative } from "@/lib/utils";
 
 interface ComponentListItem {
@@ -72,6 +73,7 @@ export function ComponentWorkspace({
   component,
   components,
   tables,
+  dataTables,
   canEdit,
   usageCount = 0,
 }: {
@@ -79,6 +81,7 @@ export function ComponentWorkspace({
   component: ComponentRecord;
   components: ComponentListItem[];
   tables: TableWithFields[];
+  dataTables: EditorDataTable[];
   letterFields: Array<{ key: string; label: string; type: string }>;
   canEdit: boolean;
 }) {
@@ -235,6 +238,7 @@ export function ComponentWorkspace({
         variant="page"
         className="min-h-0 flex-1"
         components={insertableComponents}
+        dataTables={dataTables}
         value={html}
         onChange={(next) => {
           setHtml(next);
