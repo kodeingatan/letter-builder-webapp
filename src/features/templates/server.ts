@@ -1,7 +1,7 @@
 import "server-only";
 import type { z } from "zod";
 import { ApiError } from "@/lib/http";
-import { createId, getDb, nowIso } from "@/lib/db";
+import { createId, getDb, nowIso } from "@database";
 import {
   mapTemplate,
   type TemplateRecord,
@@ -10,7 +10,7 @@ import {
 import type { DocumentContent, PageConfig } from "@/lib/documents/types";
 import { DEFAULT_PAGE } from "@/lib/documents/types";
 import { validateDocument, validatePage } from "@/lib/documents/validate";
-import { parseJson } from "@/lib/db";
+import { parseJson } from "@database";
 import type { templateInputSchema } from "./schema";
 
 type TemplateInput = z.infer<typeof templateInputSchema>;

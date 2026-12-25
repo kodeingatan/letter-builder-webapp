@@ -1,7 +1,7 @@
 import "server-only";
 import type { z } from "zod";
 import { ApiError } from "@/lib/http";
-import { createId, getDb, nowIso, parseJson } from "@/lib/db";
+import { createId, getDb, nowIso, parseJson } from "@database";
 import { mapComponent, type ComponentRecord } from "@/lib/entities";
 import { validateDocument } from "@/lib/documents/validate";
 import { blocksToText } from "@/lib/documents/blocks";

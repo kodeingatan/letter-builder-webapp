@@ -1,7 +1,7 @@
 import "server-only";
 import crypto from "node:crypto";
 import { cookies } from "next/headers";
-import { getDb, nowIso } from "@/lib/db";
+import { getDb, nowIso } from "@database";
 
 export { hashPassword, verifyPassword } from "@/lib/password";
 

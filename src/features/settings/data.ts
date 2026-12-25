@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import { getDb, nowIso } from "@/lib/db";
+import { getDb, nowIso } from "@database";
 import { ApiError } from "@/lib/http";
 import { DEFAULT_SETTINGS } from "./server";
 

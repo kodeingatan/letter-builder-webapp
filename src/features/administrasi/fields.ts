@@ -1,5 +1,5 @@
 import "server-only";
-import { getDb, parseJson } from "@/lib/db";
+import { getDb, parseJson } from "@database";
 import type { LetterField } from "@/lib/entities";
 
 /**

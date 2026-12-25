@@ -1,7 +1,7 @@
 import "server-only";
 import type { z } from "zod";
 import { ApiError } from "@/lib/http";
-import { createId, getDb, nowIso } from "@/lib/db";
+import { createId, getDb, nowIso } from "@database";
 import {
   mapAdministrasi,
   mapStep,

@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import { createId, getDb, nowIso, parseJson } from "@/lib/db";
+import { createId, getDb, nowIso, parseJson } from "@database";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import type { OrganizationSettings } from "@/lib/entities";
 import { ApiError } from "@/lib/http";

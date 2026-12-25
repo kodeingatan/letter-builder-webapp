@@ -1,6 +1,6 @@
 import type { DocumentContent, PageConfig, Condition } from "@/lib/documents/types";
 import type { UserRole } from "@/lib/auth";
-import { parseJson } from "@/lib/db";
+import { parseJson } from "@database";
 
 export interface GlobalTable {
   id: string;

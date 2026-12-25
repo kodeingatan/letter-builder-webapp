@@ -1,7 +1,9 @@
-export const FIELD_TYPE_SQL =
+import type { Db } from "../index";
+
+const FIELD_TYPE_SQL =
   "'text', 'longtext', 'number', 'date', 'select', 'boolean', 'email', 'rich_text', 'operation'";
 
-export function globalFieldsTableSql(tableName = "global_fields"): string {
+function globalFieldsTableSql(tableName = "global_fields"): string {
   return `CREATE TABLE IF NOT EXISTS ${tableName} (
   id TEXT PRIMARY KEY,
   table_id TEXT NOT NULL REFERENCES global_tables(id) ON DELETE CASCADE,
@@ -15,10 +17,7 @@ export function globalFieldsTableSql(tableName = "global_fields"): string {
 );`;
 }
 
-export const SCHEMA_SQL = `
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-
+const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -160,3 +159,69 @@ CREATE TABLE IF NOT EXISTS settings (
   updated_at TEXT NOT NULL
 );
 `;
+
+function upgradeLegacySchema(db: Db): void {
+  const existing = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'global_fields'")
+    .get() as { sql?: string } | undefined;
+
+  if (existing?.sql) {
+    const columns = db.prepare("PRAGMA table_info(global_fields)").all() as Array<{ name: string }>;
+    const hasConfig = columns.some((column) => column.name === "config");
+    const acceptedTypes = FIELD_TYPE_SQL.split(",").map((type) => type.trim());
+    const typesSupported = acceptedTypes.every((type) => existing.sql!.includes(type));
+
+    if (!typesSupported || !hasConfig) {
+      db.transaction(() => {
+        if (!typesSupported) {
+          db.exec(`
+            DROP TABLE IF EXISTS global_fields_migrated;
+            ${globalFieldsTableSql("global_fields_migrated")}
+            INSERT INTO global_fields_migrated (id, table_id, name, label, type, options, required, position, config)
+            SELECT id, table_id, name, label,
+              CASE WHEN type IN (${FIELD_TYPE_SQL}) THEN type ELSE 'text' END,
+              options, required, position,
+              ${hasConfig ? "config" : "'{}'"}
+            FROM global_fields;
+            DROP TABLE global_fields;
+            ALTER TABLE global_fields_migrated RENAME TO global_fields;
+            CREATE INDEX IF NOT EXISTS idx_fields_table ON global_fields(table_id, position);
+          `);
+        } else if (!hasConfig) {
+          db.exec("ALTER TABLE global_fields ADD COLUMN config TEXT NOT NULL DEFAULT '{}'");
+        }
+      })();
+    }
+  }
+
+  const recordColumns = db.prepare("PRAGMA table_info(global_records)").all() as Array<{
+    name: string;
+  }>;
+  if (recordColumns.length > 0 && !recordColumns.some((column) => column.name === "deleted_at")) {
+    db.exec("ALTER TABLE global_records ADD COLUMN deleted_at TEXT");
+  }
+}
+
+export function up(db: Db): void {
+  db.exec(SCHEMA_SQL);
+  upgradeLegacySchema(db);
+}
+
+export function down(db: Db): void {
+  db.exec(`
+    DROP TABLE IF EXISTS surat_versions;
+    DROP TABLE IF EXISTS surat_step_data;
+    DROP TABLE IF EXISTS surat;
+    DROP TABLE IF EXISTS administrasi_steps;
+    DROP TABLE IF EXISTS administrasi;
+    DROP TABLE IF EXISTS template_versions;
+    DROP TABLE IF EXISTS templates;
+    DROP TABLE IF EXISTS components;
+    DROP TABLE IF EXISTS global_records;
+    DROP TABLE IF EXISTS global_fields;
+    DROP TABLE IF EXISTS global_tables;
+    DROP TABLE IF EXISTS sessions;
+    DROP TABLE IF EXISTS users;
+    DROP TABLE IF EXISTS settings;
+  `);
+}

@@ -1,5 +1,5 @@
 import "server-only";
-import { getDb, parseJson } from "@/lib/db";
+import { getDb, parseJson } from "@database";
 import { mapAdministrasi, mapGlobalRecord, type FieldValue } from "@/lib/entities";
 import { evaluateConditions } from "@/lib/documents/engine";
 import type { RenderContext, RenderRecord } from "@/lib/documents/types";

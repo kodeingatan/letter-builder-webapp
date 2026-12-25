@@ -26,7 +26,7 @@ Mesin render bersifat deterministik: ekspresi `{{nama}}`, loop struktural, dan k
 
 - **Next.js 16 (App Router) + Turbopack + React 19 + TypeScript** — satu aplikasi full-stack: server components untuk data, route handlers untuk API, tanpa server terpisah. Turbopack aktif otomatis untuk `next dev` dan `next build`.
 - **Tailwind CSS v4** — token desain konsisten (warm neutral, border tipis, satu aksen biru) tanpa runtime CSS.
-- **SQLite + better-sqlite3** — transaksi sinkron, nol layanan eksternal, cocok untuk deployment satu instansi. Skema idempoten dijalankan saat start.
+- **SQLite + better-sqlite3** — transaksi sinkron, nol layanan eksternal, cocok untuk deployment satu instansi. Skema dan data dikelola lewat migration serta seeder berversi di folder `database/`.
 - **zod** — validasi request yang sama ketatnya untuk semua endpoint.
 - **docx + jszip** — ekspor Word asli dan arsip ZIP tanpa layanan pihak ketiga.
 - **lucide-react** — ikon konsisten dan ringan.
@@ -38,6 +38,13 @@ Tidak ada state library, UI kit, atau ORM berat: state lokal + server actions/ro
 ## Struktur proyek
 
 ```
+database/
+├─ index.ts                   # koneksi runtime: getDb dan helper
+├─ cli.ts                     # migrate, rollback, seed, reset
+├─ migrations/                # file migrasi [timestamp]_[nama].ts
+└─ seeders/                   # file seeder data
+   ├─ 01_demo.ts              # pengguna, settings, global tables
+   └─ 02_documents.ts         # components, templates, administrasi, surat
 src/
 ├─ app/
 │  ├─ page.tsx                 # landing page
@@ -65,15 +72,13 @@ src/
 │  ├─ surat/                   # workspace, wizard, DOCX, print
 │  └─ settings/                # organisasi, pengguna, backup/import/reset
 └─ lib/
-   ├─ db/                      # koneksi, skema, seed demo
    ├─ documents/               # tipe blok, engine, validasi, inline DOM
    ├─ auth.ts / password.ts    # sesi & scrypt
    ├─ http.ts                  # withApi, guard, error handling
    ├─ entities.ts              # mapper baris DB → tipe domain
    ├─ numbering.ts             # pola nomor surat
    └─ utils.ts
-scripts/reset-db.mjs           # hapus DB lokal (npm run db:reset)
-data/letter-builder.db         # dibuat otomatis, tidak di-commit
+data/letter-builder.db         # dibuat lewat db:migrate, tidak di-commit
 ```
 
 ### Model data singkat
@@ -104,10 +109,12 @@ Prasyarat: **Node.js 20+** dan build tools untuk `better-sqlite3` (di Windows bi
 ```bash
 npm install
 cp .env.example .env        # opsional, ubah DATABASE_PATH bila perlu
+npm run db:migrate          # buat skema database
+npm run db:seed             # isi data contoh
 npm run dev                 # http://localhost:3000
 ```
 
-Saat pertama kali dijalankan, database dibuat di `data/letter-builder.db` beserta data contoh Dinas Pendidikan Kota Nusantara.
+Database baru dibuat di `data/letter-builder.db` lewat `db:migrate`, lalu data contoh Dinas Pendidikan Kota Nusantara diisi lewat `db:seed`. Untuk database lama yang sudah berisi data, jalankan `npm run db:migrate` sekali untuk mencatat baseline tanpa menghapus data.
 
 **Akun demo**
 
@@ -121,14 +128,50 @@ Ganti kata sandi melalui **Pengaturan → Pengguna**, dan hapus akun demo sebelu
 ### Perintah
 
 ```bash
-npm run dev        # server pengembangan
-npm run build      # build produksi
-npm run start      # jalankan hasil build
-npm run typecheck  # TypeScript tanpa emit
-npm run db:reset   # hapus database lokal; data demo dibuat ulang saat start
+npm run dev           # server pengembangan
+npm run build         # build produksi
+npm run start         # jalankan hasil build
+npm run typecheck     # TypeScript tanpa emit
+npm run db:migrate    # jalankan migrasi yang belum tercatat
+npm run db:rollback   # batalkan migrasi pada batch terbaru
+npm run db:seed       # jalankan semua seeder
+npm run db:reset      # hapus file database lokal
 ```
 
 Reset juga tersedia dari UI: **Pengaturan → Data & Cadangan** (dengan konfirmasi ketik `HAPUS`).
+
+### Database
+
+- **Migration** tersimpan di `database/migrations/[timestamp]_[nama].ts` dan mengekspor `up(db)` serta `down(db)`.
+- `db:migrate` menjalankan file yang belum tercatat di tabel `schema_migrations` dalam satu batch baru. File yang sudah tercatat tidak dijalankan ulang.
+- `db:rollback` menjalankan `down` untuk semua migrasi pada batch terbaru (urutan terbalik), lalu menghapus baris tracking batch tersebut. Migrasi dari batch lama tidak tersentuh.
+- **Seeder** tersimpan di `database/seeders/[nama].ts` dan mengekspor default function `seed(db)`. Semua seeder dijalankan berurutan setiap `db:seed` dipanggil.
+- Setiap migrasi/seeder dijalankan dalam transaksi; jika gagal, perubahan file tersebut dibatalkan dan command berhenti dengan kode error.
+- Setelah `db:reset`, jalankan `npm run db:migrate` lalu `npm run db:seed`.
+
+Contoh migration:
+
+```ts
+import type { Db } from "../index";
+
+export function up(db: Db): void {
+  db.exec("CREATE TABLE contoh (id TEXT PRIMARY KEY, nama TEXT NOT NULL)");
+}
+
+export function down(db: Db): void {
+  db.exec("DROP TABLE IF EXISTS contoh");
+}
+```
+
+Contoh seeder:
+
+```ts
+import type { Db } from "../index";
+
+export default function seed(db: Db): void {
+  db.prepare("INSERT INTO contoh (id, nama) VALUES (?, ?)").run("1", "Contoh");
+}
+```
 
 ---
 
@@ -144,7 +187,7 @@ Reset juga tersedia dari UI: **Pengaturan → Data & Cadangan** (dengan konfirma
 **Catatan produksi**
 
 - Jalankan di belakang HTTPS (cookie `Secure` aktif otomatis dengan `NODE_ENV=production`).
-- SQLite adalah satu berkas: gunakan satu instance aplikasi (bukan serverless multi-instance) dan backup berkala. Untuk multi-tenant besar, port `src/lib/db` ke Postgres tanpa mengubah lapisan fitur.
+- SQLite adalah satu berkas: gunakan satu instance aplikasi (bukan serverless multi-instance) dan backup berkala. Untuk multi-tenant besar, port `database/` ke Postgres tanpa mengubah lapisan fitur.
 - Tidak ada verifikasi surel/undangan lewat email; admin membuat akun dan membagikan kata sandi awal secara aman.
 
 ---

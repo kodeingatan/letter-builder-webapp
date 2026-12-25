@@ -15,3 +15,11 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
 
 <!-- END:nextjs-agent-upgrade -->
+
+## Database & migrasi
+
+- Skema database dikelola lewat file migrasi di `database/migrations/`, bukan dibuat langsung di runtime.
+- Jika membuat tabel baru atau mengubah skema, tambahkan file migrasi baru dengan nama ber-prefix timestamp, misalnya `20261225000001_nama_perubahan.ts`, yang mengekspor `up(db)` dan `down(db)`. Jangan mengubah migrasi yang sudah pernah dijalankan.
+- Setelah menambah migrasi, jalankan `npm run db:migrate`. Untuk data contoh gunakan `npm run db:seed`.
+- Path database diatur oleh `DATABASE_PATH` di `.env` (default `./data/letter-builder.db`). Jika muncul error "Database belum dimigrasi", pastikan `.env` menunjuk ke database yang benar lalu jalankan `npm run db:migrate`.
+

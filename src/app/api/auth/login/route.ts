@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { getDb } from "@/lib/db";
+import { getDb } from "@database";
 import { startSession, verifyPassword } from "@/lib/auth";
 import { ApiError, jsonOk, readJson, withApi } from "@/lib/http";
 

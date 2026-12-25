@@ -1,13 +1,13 @@
 import { hashPassword } from "@/lib/password";
-import {
-  seedAdministrasi,
-  seedComponents,
-  seedSurat,
-  seedTemplates,
-} from "./seed-documents";
-import type { Db } from "./index";
+import type { Db } from "../index";
 
-export function seedDatabase(db: Db): void {
+export default function seed(db: Db): void {
+  const existing = db.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number };
+  if (existing.count > 0) {
+    console.log("    lewati: data pengguna sudah ada");
+    return;
+  }
+
   const now = new Date().toISOString();
 
   const insertUser = db.prepare(
@@ -37,10 +37,6 @@ export function seedDatabase(db: Db): void {
   );
 
   seedTables(db, now);
-  seedComponents(db, now);
-  seedTemplates(db, now);
-  seedAdministrasi(db, now);
-  seedSurat(db, now);
 }
 
 function seedTables(db: Db, now: string): void {

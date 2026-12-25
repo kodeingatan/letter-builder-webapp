@@ -1,6 +1,6 @@
 import "server-only";
 import { ApiError } from "@/lib/http";
-import { createId, getDb, nowIso, parseJson } from "@/lib/db";
+import { createId, getDb, nowIso, parseJson } from "@database";
 import {
   mapField,
   mapGlobalRecord,

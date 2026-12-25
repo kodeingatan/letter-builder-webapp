@@ -1,6 +1,6 @@
 import "server-only";
 import { ApiError } from "@/lib/http";
-import { getDb, nowIso, parseJson, type Db } from "@/lib/db";
+import { getDb, nowIso, parseJson, type Db } from "@database";
 import {
   mapField,
   EMPTY_OPERATION_CONFIG,

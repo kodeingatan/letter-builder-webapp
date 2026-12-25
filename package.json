@@ -8,7 +8,10 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "db:reset": "node scripts/reset-db.mjs"
+    "db:migrate": "tsx database/cli.ts migrate",
+    "db:rollback": "tsx database/cli.ts rollback",
+    "db:seed": "tsx database/cli.ts seed",
+    "db:reset": "tsx database/cli.ts reset"
   },
   "dependencies": {
     "@tiptap/core": "^3.32.2",
@@ -39,6 +42,7 @@
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "tailwindcss": "4.3.4",
+    "tsx": "^4.23.16",
     "typescript": "5.7.3"
   }
 }

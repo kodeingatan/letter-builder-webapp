@@ -1,7 +1,7 @@
 import "server-only";
 import type { z } from "zod";
 import { ApiError } from "@/lib/http";
-import { createId, getDb, nowIso, parseJson } from "@/lib/db";
+import { createId, getDb, nowIso, parseJson } from "@database";
 import {
   mapAdministrasi,
   mapField as mapGlobalField,

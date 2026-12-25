@@ -11,7 +11,7 @@ import type {
   TextMark,
 } from "@/lib/documents/types";
 import { formatLetterNumber } from "@/lib/numbering";
-import type { Db } from "./index";
+import type { Db } from "../index";
 
 let counter = 0;
 function bid(): string {
@@ -501,4 +501,20 @@ export function seedSurat(db: Db, now: string): void {
       createdAt,
     );
   });
+}
+
+export default function seed(db: Db): void {
+  const existing = db.prepare("SELECT COUNT(*) AS count FROM components").get() as {
+    count: number;
+  };
+  if (existing.count > 0) {
+    console.log("    lewati: data dokumen sudah ada");
+    return;
+  }
+
+  const now = new Date().toISOString();
+  seedComponents(db, now);
+  seedTemplates(db, now);
+  seedAdministrasi(db, now);
+  seedSurat(db, now);
 }
