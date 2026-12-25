@@ -8,6 +8,7 @@ import type {
   RenderRecord,
   TextMark,
 } from "./types";
+import { escapeHtml, richTextToLines } from "./blocks";
 
 /**
  * Deterministic rendering engine.
@@ -45,6 +46,7 @@ export type ResolvedBlock =
       rows: ResolvedInline[][][];
       widths?: number[];
     }
+  | { type: "richtext"; html: string }
   | { type: "divider" }
   | { type: "spacer"; height: number }
   | { type: "pageBreak" }
@@ -275,6 +277,18 @@ function resolveInline(
   return resolved;
 }
 
+const EXPRESSION_TAG = /\{\{\s*([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*)\s*\}\}/g;
+
+/** Replaces `{{path}}` variables inside rich text HTML; tags stay untouched. */
+function resolveRichText(html: string, context: RenderContext, scopes: Scope[]): string {
+  if (!html.includes("{{")) return html;
+  return html.replace(EXPRESSION_TAG, (_match, path: string) => {
+    const value = resolvePath(path, context, scopes);
+    if (value === undefined) return "—";
+    return escapeHtml(formatPrimitive(value));
+  });
+}
+
 interface RendererState {
   context: RenderContext;
   components: Map<string, ComponentSource>;
@@ -362,6 +376,12 @@ function renderBlocks(
         });
         break;
       }
+      case "richtext":
+        output.push({
+          type: "richtext",
+          html: resolveRichText(block.html, state.context, scopes),
+        });
+        break;
       case "divider":
         output.push({ type: "divider" });
         break;
@@ -521,6 +541,8 @@ export function resolvedToText(blocks: ResolvedBlock[]): string {
           return block.rows
             .map((row) => row.map((cell) => cell.map((n) => n.text).join("")).join(" | "))
             .join("\n");
+        case "richtext":
+          return richTextToLines(block.html).join("\n");
         case "missingComponent":
           return block.label;
         default:

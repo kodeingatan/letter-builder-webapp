@@ -173,6 +173,10 @@ function blocks(value: unknown, depth = 0): Block[] {
         return [{ ...base, type, height: Math.max(0, Math.min(400, Number(entry.height) || 12)) }];
       case "pageBreak":
         return [{ ...base, type }];
+      case "richtext": {
+        const html = str(entry.html, 4_000_000);
+        return html.trim() ? [{ ...base, type, html }] : [];
+      }
       default:
         return [];
     }

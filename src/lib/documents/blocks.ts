@@ -138,12 +138,178 @@ export function blocksToText(blocks: Block[]): string {
         case "loop":
         case "conditional":
           return blocksToText(block.blocks);
+        case "richtext":
+          return richTextToLines(block.html).join(" ");
         default:
           return "";
       }
     })
     .filter(Boolean)
     .join("\n");
+}
+
+const BLOCK_END = /<\/(p|div|h[1-6]|li|tr|td|th|table|ul|ol|blockquote|pre)>|<br\s*\/?>/gi;
+
+/** Plain-text projection of rich text HTML, used for search snippets and DOCX fallbacks. */
+export function richTextToLines(html: string): string[] {
+  return html
+    .replace(/<(style|script)[\s\S]*?<\/\1>/gi, "")
+    .replace(BLOCK_END, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, "&")
+    .split(/\n+/)
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .filter(Boolean);
+}
+
+export const escapeHtml = (value: string) =>
+  value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
+function inlineToHtml(nodes: InlineNode[]): string {
+  return nodes
+    .map((node) => {
+      if (node.type === "expression") return escapeHtml(`{{${node.path}}}`);
+      let html = escapeHtml(node.text).replace(/\n/g, "<br>");
+      const marks = node.marks;
+      if (!marks) return html;
+      if (marks.underline) html = `<u>${html}</u>`;
+      if (marks.italic) html = `<em>${html}</em>`;
+      if (marks.bold) html = `<strong>${html}</strong>`;
+      if (marks.color) html = `<span style="color:${marks.color}">${html}</span>`;
+      return html;
+    })
+    .join("");
+}
+
+const alignAttr = (align?: string) =>
+  align && align !== "left" ? ` style="text-align:${align}"` : "";
+
+/** Converts block documents to rich text HTML for the component editor. */
+export function blocksToHtml(
+  blocks: Block[],
+  componentNames: Record<string, string> = {},
+): string {
+  return blocks
+    .map((block): string => {
+      switch (block.type) {
+        case "paragraph":
+          return `<p${alignAttr(block.align)}>${inlineToHtml(block.content)}</p>`;
+        case "heading":
+          return `<h${block.level}${alignAttr(block.align)}>${inlineToHtml(block.content)}</h${block.level}>`;
+        case "list": {
+          const tag = block.ordered ? "ol" : "ul";
+          return `<${tag}>${block.items.map((item) => `<li>${inlineToHtml(item)}</li>`).join("")}</${tag}>`;
+        }
+        case "table": {
+          const rows = block.rows
+            .map((row, rowIndex) => {
+              const cellTag = block.header && rowIndex === 0 ? "th" : "td";
+              return `<tr>${row.map((cell) => `<${cellTag}><p>${inlineToHtml(cell)}</p></${cellTag}>`).join("")}</tr>`;
+            })
+            .join("");
+          return `<table><tbody>${rows}</tbody></table>`;
+        }
+        case "divider":
+        case "pageBreak":
+          return "<hr>";
+        case "componentRef": {
+          const name = componentNames[block.componentId] ?? block.note ?? block.componentId;
+          return `<div data-component-id="${escapeHtml(block.componentId)}" data-component-name="${escapeHtml(name)}"></div>`;
+        }
+        case "loop":
+        case "conditional":
+          return blocksToHtml(block.blocks, componentNames);
+        case "richtext":
+          return block.html;
+        default:
+          return "";
+      }
+    })
+    .filter(Boolean)
+    .join("");
+}
+
+/**
+ * Converts a block document to inline preview HTML. Referenced components are
+ * expanded in place (loop-safe), so an inserted component shows its content.
+ */
+export function componentPreviewHtml(
+  blocks: Block[],
+  components: Record<string, { name: string; blocks: Block[] }>,
+  visited: Set<string> = new Set(),
+): string {
+  const names = Object.fromEntries(
+    Object.entries(components).map(([id, entry]) => [id, entry.name]),
+  );
+
+  return blocks
+    .map((block): string => {
+      if (block.type === "componentRef") {
+        const target = components[block.componentId];
+        const name = target?.name ?? block.note ?? block.componentId;
+        if (!target || visited.has(block.componentId)) {
+          return `<div class="rte-component-embed" data-component-id="${escapeHtml(block.componentId)}" data-component-name="${escapeHtml(name)}"><p class="rte-component-preview-empty">Component tidak tersedia: ${escapeHtml(name)}</p></div>`;
+        }
+        visited.add(block.componentId);
+        const inner = componentPreviewHtml(target.blocks, components, visited);
+        visited.delete(block.componentId);
+        return `<div class="rte-component-embed" data-component-id="${escapeHtml(block.componentId)}" data-component-name="${escapeHtml(name)}">${inner}</div>`;
+      }
+      if (block.type === "loop" || block.type === "conditional") {
+        const branches = [block.blocks, ...(block.type === "conditional" ? [block.elseBlocks] : [])];
+        return branches
+          .map((branch) => componentPreviewHtml(branch, components, visited))
+          .join("");
+      }
+      return blocksToHtml([block], names);
+    })
+    .filter(Boolean)
+    .join("");
+}
+
+/**
+ * Expands a block document to plain rich text HTML. Referenced components are
+ * inlined (loop-safe) without preview wrappers, so the result can be edited
+ * directly in the editor and stays independent from the source component.
+ */
+export function componentExpandHtml(
+  blocks: Block[],
+  components: Record<string, { name: string; blocks: Block[] }>,
+  visited: Set<string> = new Set(),
+): string {
+  const names = Object.fromEntries(
+    Object.entries(components).map(([id, entry]) => [id, entry.name]),
+  );
+
+  return blocks
+    .map((block): string => {
+      if (block.type === "componentRef") {
+        const target = components[block.componentId];
+        if (!target || visited.has(block.componentId)) return "";
+        visited.add(block.componentId);
+        const inner = componentExpandHtml(target.blocks, components, visited);
+        visited.delete(block.componentId);
+        return inner;
+      }
+      if (block.type === "loop" || block.type === "conditional") {
+        const branches = [block.blocks, ...(block.type === "conditional" ? [block.elseBlocks] : [])];
+        return branches
+          .map((branch) => componentExpandHtml(branch, components, visited))
+          .join("");
+      }
+      return blocksToHtml([block], names);
+    })
+    .filter(Boolean)
+    .join("");
 }
 
 export function cloneDocument(document: DocumentContent): DocumentContent {

@@ -11,7 +11,7 @@ import { TextStyle } from "@tiptap/extension-text-style";
 import { Color } from "@tiptap/extension-color";
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
 import { Image as TiptapImage } from "@tiptap/extension-image";
-import { mergeAttributes } from "@tiptap/core";
+import { mergeAttributes, Node as TiptapNode } from "@tiptap/core";
 import {
   AlignCenter,
   AlignJustify,
@@ -22,6 +22,7 @@ import {
   ArrowRightToLine,
   ArrowUpToLine,
   Bold,
+  Boxes,
   CaseSensitive,
   Code,
   Columns3,
@@ -55,6 +56,7 @@ import {
   Upload,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { ConfirmDialog } from "@/components/ui/dialog";
 
 interface RichTextEditorProps {
   value: string;
@@ -63,6 +65,16 @@ interface RichTextEditorProps {
   placeholder?: string;
   readOnly?: boolean;
   ariaLabel?: string;
+  /** `page` fills the layout with a full-width toolbar and a centered A4 sheet. */
+  variant?: "compact" | "page";
+  /** Existing components that can be inserted from the Beranda toolbar. */
+  components?: Array<{
+    id: string;
+    name: string;
+    category?: string;
+    previewHtml?: string;
+    editHtml?: string;
+  }>;
 }
 
 const HIGHLIGHT_COLOR = "#fef08a";
@@ -73,9 +85,10 @@ const POPOVER_WIDTH = 256;
 const POPOVER_Z_INDEX = 9999;
 
 type ToolbarTab = "home" | "table" | "image";
+type ToolbarMenu = "table" | "image" | "component";
 
-const CONTENT_CLASS = [
-  "rte-content min-h-[8rem] max-h-[50vh] overflow-y-auto px-3 py-2 text-[13px] leading-relaxed outline-none",
+const CONTENT_TYPOGRAPHY = [
+  "rte-content text-ink outline-none",
   "[&_p]:my-1",
   "[&_h1]:my-2 [&_h1]:text-lg [&_h1]:font-semibold [&_h1]:leading-tight",
   "[&_h2]:my-2 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:leading-tight",
@@ -91,6 +104,10 @@ const CONTENT_CLASS = [
   "[&_mark]:rounded [&_mark]:px-0.5 [&_mark]:text-ink",
   "[&_.is-editor-empty:first-child::before]:pointer-events-none [&_.is-editor-empty:first-child::before]:float-left [&_.is-editor-empty:first-child::before]:h-0 [&_.is-editor-empty:first-child::before]:text-faint [&_.is-editor-empty:first-child::before]:content-[attr(data-placeholder)]",
 ].join(" ");
+
+const COMPACT_CONTENT_CLASS = `${CONTENT_TYPOGRAPHY} min-h-[8rem] max-h-[50vh] overflow-y-auto px-3 py-2 text-[13px] leading-relaxed`;
+
+const PAPER_CONTENT_CLASS = `${CONTENT_TYPOGRAPHY} mx-auto h-auto w-full max-w-[210mm] border border-line bg-white px-[16mm] py-[14mm] font-doc text-[12pt] leading-[1.6] shadow-card`;
 
 function ToolButton({
   active,
@@ -115,7 +132,7 @@ function ToolButton({
       onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
       className={cn(
-        "flex h-7 min-w-7 items-center justify-center gap-1 rounded-[4px] px-1.5 text-muted transition-colors",
+        "flex h-8 min-w-8 items-center justify-center gap-1 rounded-[5px] px-2 text-[12px] text-muted transition-colors",
         active ? "bg-brand/10 text-brand" : "hover:bg-warm hover:text-ink",
         disabled && "pointer-events-none opacity-40",
       )}
@@ -276,6 +293,138 @@ const ResizableImage = TiptapImage.extend({
 });
 
 /**
+ * Block placeholder for an inserted component. It is saved as a `componentRef`
+ * block, so the render engine expands the referenced component normally.
+ */
+interface ComponentPreviewEntry {
+  name: string;
+  html: string;
+  editHtml: string;
+}
+
+interface EnableEditPayload {
+  from: number;
+  to: number;
+  componentId: string;
+  componentName: string;
+}
+
+interface ComponentPlaceholderOptions {
+  previews: Map<string, ComponentPreviewEntry>;
+  requestEnableEdit: (payload: EnableEditPayload) => void;
+}
+
+const ComponentPlaceholder = TiptapNode.create<ComponentPlaceholderOptions>({
+  name: "componentRef",
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: true,
+  addOptions() {
+    return {
+      previews: new Map<string, ComponentPreviewEntry>(),
+      requestEnableEdit: () => {},
+    };
+  },
+  addAttributes() {
+    return {
+      componentId: {
+        default: null,
+        parseHTML: (element) => element.getAttribute("data-component-id"),
+        renderHTML: (attributes) => ({ "data-component-id": attributes.componentId }),
+      },
+      componentName: {
+        default: "",
+        parseHTML: (element) => element.getAttribute("data-component-name") ?? "",
+        renderHTML: (attributes) => ({ "data-component-name": attributes.componentName }),
+      },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "div[data-component-id]" }];
+  },
+  renderHTML({ node }) {
+    const id = String(node.attrs.componentId ?? "");
+    const name = String(node.attrs.componentName ?? id);
+    return [
+      "div",
+      {
+        class: "rte-component-chip",
+        "data-component-id": id,
+        "data-component-name": name,
+        contenteditable: "false",
+      },
+      `Komponen: ${name}`,
+    ];
+  },
+  addNodeView() {
+    const previews = this.options.previews;
+    const requestEnableEdit = this.options.requestEnableEdit;
+    return ({ node, getPos }) => {
+      const dom = document.createElement("div");
+      dom.className = "rte-component-preview";
+      dom.setAttribute("contenteditable", "false");
+      let currentNode = node;
+
+      const render = (current: typeof node) => {
+        currentNode = current;
+        const id = String(current.attrs.componentId ?? "");
+        const name = String(current.attrs.componentName ?? id);
+        const entry = previews.get(id);
+        dom.setAttribute("data-component-id", id);
+        dom.setAttribute("data-component-name", name);
+        dom.innerHTML = "";
+
+        const label = document.createElement("div");
+        label.className = "rte-component-preview-label";
+        label.textContent = `Komponen: ${entry?.name ?? name}`;
+
+        const action = document.createElement("button");
+        action.type = "button";
+        action.className = "rte-component-preview-action";
+        action.textContent = "Aktifkan edit";
+        action.setAttribute("contenteditable", "false");
+        action.addEventListener("mousedown", (event) => event.preventDefault());
+        action.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const pos = getPos();
+          if (typeof pos !== "number") return;
+          requestEnableEdit({
+            from: pos,
+            to: pos + currentNode.nodeSize,
+            componentId: String(currentNode.attrs.componentId ?? ""),
+            componentName: String(currentNode.attrs.componentName ?? ""),
+          });
+        });
+
+        const body = document.createElement("div");
+        body.className = "rte-component-preview-body";
+        if (!entry) {
+          body.innerHTML = '<p class="rte-component-preview-empty">Component tidak ditemukan.</p>';
+        } else if (!entry.html.trim()) {
+          body.innerHTML = '<p class="rte-component-preview-empty">Component kosong.</p>';
+        } else {
+          body.innerHTML = entry.html;
+        }
+
+        dom.append(label, action, body);
+      };
+
+      render(node);
+      return {
+        dom,
+        update: (updated) => {
+          if (updated.type.name !== "componentRef") return false;
+          render(updated);
+          return true;
+        },
+      };
+    };
+  },
+});
+
+/**
  * Rich text editor built on Tiptap. Stores HTML content and keeps it in sync
  * with the `value` prop, so it can be used both for new records and editing.
  * Supports tables (with a contextual "Tabel" tab) and inline images.
@@ -287,9 +436,11 @@ export function RichTextEditor({
   placeholder,
   readOnly,
   ariaLabel,
+  variant = "compact",
+  components,
 }: RichTextEditorProps) {
   const [tab, setTab] = useState<ToolbarTab>("home");
-  const [openMenu, setOpenMenu] = useState<"table" | "image" | null>(null);
+  const [openMenu, setOpenMenu] = useState<ToolbarMenu | null>(null);
   const [tableRows, setTableRows] = useState(3);
   const [tableCols, setTableCols] = useState(3);
   const [tableHeaderRow, setTableHeaderRow] = useState(true);
@@ -298,10 +449,24 @@ export function RichTextEditor({
   const [imgWidthDraft, setImgWidthDraft] = useState("");
   const [imgHeightDraft, setImgHeightDraft] = useState("");
   const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const [enableEditTarget, setEnableEditTarget] = useState<EnableEditPayload | null>(null);
+  const enableEditRef = useRef<(payload: EnableEditPayload) => void>(() => {});
+  enableEditRef.current = (payload) => setEnableEditTarget(payload);
+  const readyRef = useRef(false);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const tableAnchorRef = useRef<HTMLDivElement>(null);
   const imageAnchorRef = useRef<HTMLDivElement>(null);
+  const componentAnchorRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const componentPreviewsRef = useRef(new Map<string, ComponentPreviewEntry>());
+  componentPreviewsRef.current.clear();
+  for (const component of components ?? []) {
+    componentPreviewsRef.current.set(component.id, {
+      name: component.name,
+      html: component.previewHtml ?? "",
+      editHtml: component.editHtml ?? component.previewHtml ?? "",
+    });
+  }
 
   const editor = useEditor({
     extensions: [
@@ -326,6 +491,10 @@ export function RichTextEditor({
       TableHeader,
       TableCell,
       ResizableImage.configure({ allowBase64: true }),
+      ComponentPlaceholder.configure({
+        previews: componentPreviewsRef.current,
+        requestEnableEdit: (payload: EnableEditPayload) => enableEditRef.current(payload),
+      }),
       Placeholder.configure({ placeholder: placeholder ?? "Tulis konten..." }),
     ],
     content: value,
@@ -333,13 +502,16 @@ export function RichTextEditor({
     immediatelyRender: false,
     editorProps: {
       attributes: {
-        class: CONTENT_CLASS,
+        class: variant === "page" ? PAPER_CONTENT_CLASS : COMPACT_CONTENT_CLASS,
         role: "textbox",
         "aria-multiline": "true",
         ...(ariaLabel ? { "aria-label": ariaLabel } : {}),
       },
     },
     onUpdate: ({ editor: current }) => {
+      // Ignore the initial update Tiptap emits while mounting content,
+      // so opening a record is not marked as changed.
+      if (!readyRef.current) return;
       onChange(current.isEmpty ? "" : current.getHTML());
     },
   });
@@ -417,6 +589,15 @@ export function RichTextEditor({
 
   const inTable = Boolean(state?.inTable);
   const inImage = Boolean(state?.inImage);
+
+  useEffect(() => {
+    if (!editor) return;
+    readyRef.current = false;
+    const frame = requestAnimationFrame(() => {
+      readyRef.current = true;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editor]);
 
   useEffect(() => {
     if (!editor) return;
@@ -599,14 +780,40 @@ export function RichTextEditor({
 
   // The popovers render in a portal on document.body so they are never clipped
   // by dialog or editor containers, and always sit on the topmost layer.
-  const openMenuAt = (menu: "table" | "image") => {
-    const anchor = menu === "table" ? tableAnchorRef.current : imageAnchorRef.current;
+  const toggleComponentMenu = () => {
+    if (openMenu === "component") {
+      setOpenMenu(null);
+      return;
+    }
+    openMenuAt("component");
+  };
+
+  const insertComponent = (component: { id: string; name: string }) => {
+    if (!editor) return;
+    editor
+      .chain()
+      .focus()
+      .insertContent({
+        type: "componentRef",
+        attrs: { componentId: component.id, componentName: component.name },
+      })
+      .run();
+    setOpenMenu(null);
+  };
+
+  const openMenuAt = (menu: ToolbarMenu) => {
+    const anchor =
+      menu === "table"
+        ? tableAnchorRef.current
+        : menu === "image"
+          ? imageAnchorRef.current
+          : componentAnchorRef.current;
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
     const viewportWidth = window.innerWidth;
     const viewportHeight = window.innerHeight;
     const left = Math.max(8, Math.min(rect.left, viewportWidth - POPOVER_WIDTH - 8));
-    const estimatedHeight = menu === "table" ? 270 : 215;
+    const estimatedHeight = menu === "table" ? 270 : menu === "image" ? 215 : 300;
     const below = rect.bottom + 4;
     const top =
       below + estimatedHeight > viewportHeight - 8 &&
@@ -640,17 +847,21 @@ export function RichTextEditor({
   return (
     <div
       className={cn(
-        "relative flex flex-col rounded-[6px] border border-line bg-canvas transition-[border-color,box-shadow] duration-100 focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/15",
-        readOnly && "cursor-default bg-warm",
+        variant === "page"
+          ? "relative flex min-h-0 flex-1 flex-col"
+          : cn(
+              "relative flex flex-col rounded-[6px] border border-line bg-canvas transition-[border-color,box-shadow] duration-100 focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/15",
+              readOnly && "cursor-default bg-warm",
+            ),
         className,
       )}
     >
       {!readOnly ? (
-        <div ref={toolbarRef} className="rounded-t-[6px]">
+        <div ref={toolbarRef} className={variant === "page" ? "shrink-0 bg-canvas" : "rounded-t-[6px]"}>
           <div
             role="tablist"
             aria-label="Alat editor"
-            className="flex items-center gap-0.5 border-b border-line bg-warm/60 px-1.5 pt-1"
+            className="flex items-center gap-1 overflow-x-auto border-b border-line bg-warm/60 px-2 pt-1.5"
           >
             <button
               type="button"
@@ -664,7 +875,7 @@ export function RichTextEditor({
                 setOpenMenu(null);
               }}
               className={cn(
-                "rounded-t-[4px] px-2.5 py-1 text-[11px] font-medium transition-colors",
+                "shrink-0 rounded-t-[5px] px-3 py-1.5 text-[12px] font-medium transition-colors",
                 tab === "home"
                   ? "border border-b-0 border-line bg-canvas text-brand"
                   : "text-muted hover:text-ink",
@@ -685,7 +896,7 @@ export function RichTextEditor({
                   setOpenMenu(null);
                 }}
                 className={cn(
-                  "flex items-center gap-1 rounded-t-[4px] px-2.5 py-1 text-[11px] font-medium transition-colors",
+                  "flex shrink-0 items-center gap-1 rounded-t-[5px] px-3 py-1.5 text-[12px] font-medium transition-colors",
                   tab === "table"
                     ? "border border-b-0 border-line bg-canvas text-brand"
                     : "text-muted hover:text-ink",
@@ -708,7 +919,7 @@ export function RichTextEditor({
                   setOpenMenu(null);
                 }}
                 className={cn(
-                  "flex items-center gap-1 rounded-t-[4px] px-2.5 py-1 text-[11px] font-medium transition-colors",
+                  "flex shrink-0 items-center gap-1 rounded-t-[5px] px-3 py-1.5 text-[12px] font-medium transition-colors",
                   tab === "image"
                     ? "border border-b-0 border-line bg-canvas text-brand"
                     : "text-muted hover:text-ink",
@@ -725,7 +936,7 @@ export function RichTextEditor({
               id="rte-panel-home"
               role="tabpanel"
               aria-labelledby="rte-tab-home"
-              className="relative flex flex-wrap items-center gap-0.5 border-b border-line bg-warm/40 p-1.5"
+              className="relative flex flex-wrap items-center gap-1 border-b border-line bg-canvas p-2"
             >
               <select
                 aria-label="Format blok"
@@ -1108,6 +1319,58 @@ export function RichTextEditor({
                   : null}
               </div>
 
+              {components ? (
+                <div ref={componentAnchorRef} className="relative">
+                  <ToolButton
+                    title="Sisipkan component"
+                    active={openMenu === "component"}
+                    disabled={!editor}
+                    onClick={toggleComponentMenu}
+                  >
+                    <Boxes className="h-3.5 w-3.5" />
+                    <span className="text-[11px]">Component</span>
+                  </ToolButton>
+                  {openMenu === "component" && typeof document !== "undefined"
+                    ? createPortal(
+                        <div
+                          ref={popoverRef}
+                          style={popoverStyle}
+                          className="animate-fade fixed w-[16rem] rounded-[6px] border border-line bg-canvas p-2.5 shadow-float"
+                        >
+                          <p className="mb-1.5 text-[11px] font-medium text-ink">
+                            Sisipkan component
+                          </p>
+                          {components.length === 0 ? (
+                            <p className="text-[11px] text-muted">Belum ada component lain.</p>
+                          ) : (
+                            <div className="flex max-h-64 flex-col gap-1 overflow-y-auto">
+                              {components.map((component) => (
+                                <button
+                                  key={component.id}
+                                  type="button"
+                                  onMouseDown={(event) => event.preventDefault()}
+                                  onClick={() => insertComponent(component)}
+                                  className="rounded-[5px] border border-line bg-canvas px-2 py-1.5 text-left transition-colors hover:border-brand/40 hover:bg-brand-soft"
+                                >
+                                  <span className="block text-[12px] font-medium text-ink">
+                                    {component.name}
+                                  </span>
+                                  {component.category ? (
+                                    <span className="block text-[10.5px] text-faint">
+                                      {component.category}
+                                    </span>
+                                  ) : null}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>,
+                        document.body,
+                      )
+                    : null}
+                </div>
+              ) : null}
+
               <ToolbarDivider />
 
               <ToolButton
@@ -1130,7 +1393,7 @@ export function RichTextEditor({
               id="rte-panel-image"
               role="tabpanel"
               aria-labelledby="rte-tab-image"
-              className="flex flex-wrap items-center gap-0.5 border-b border-line bg-warm/40 p-1.5"
+              className="flex flex-wrap items-center gap-1 border-b border-line bg-canvas p-2"
               onMouseDownCapture={(event) => {
                 // Tool buttons keep focus in the size inputs (mousedown is
                 // prevented), so commit a pending size before any button action.
@@ -1351,7 +1614,7 @@ export function RichTextEditor({
               id="rte-panel-table"
               role="tabpanel"
               aria-labelledby="rte-tab-table"
-              className="flex flex-wrap items-center gap-0.5 border-b border-line bg-warm/40 p-1.5"
+              className="flex flex-wrap items-center gap-1 border-b border-line bg-canvas p-2"
             >
               <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
                 Baris
@@ -1525,7 +1788,33 @@ export function RichTextEditor({
         </div>
       ) : null}
 
-      <EditorContent editor={editor} />
+      {variant === "page" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto bg-warm-deep/50 px-4 py-6 sm:px-8">
+          <EditorContent editor={editor} />
+        </div>
+      ) : (
+        <EditorContent editor={editor} />
+      )}
+
+      <ConfirmDialog
+        open={Boolean(enableEditTarget)}
+        title="Aktifkan edit component?"
+        description={`Component "${enableEditTarget?.componentName || enableEditTarget?.componentId || ""}" akan diubah menjadi konten biasa. Component ini tidak lagi terhubung ke component sumber, dan perubahan pada component sumber tidak akan memengaruhinya. Anda dapat mengedit isinya secara bebas.`}
+        confirmLabel="Aktifkan edit"
+        onConfirm={() => {
+          if (!editor || !enableEditTarget) return;
+          const entry = componentPreviewsRef.current.get(enableEditTarget.componentId);
+          const html = entry?.editHtml?.trim() ?? "";
+          const docSize = editor.state.doc.content.size;
+          const from = Math.min(enableEditTarget.from, docSize);
+          const to = Math.min(enableEditTarget.to, docSize);
+          const chain = editor.chain().focus();
+          if (html) chain.insertContentAt({ from, to }, html).run();
+          else chain.deleteRange({ from, to }).run();
+          setEnableEditTarget(null);
+        }}
+        onClose={() => setEnableEditTarget(null)}
+      />
     </div>
   );
 }

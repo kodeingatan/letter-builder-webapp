@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
+import DOMPurify from "isomorphic-dompurify";
 import type { PageConfig, TextMark } from "@/lib/documents/types";
 import type { ResolvedBlock, ResolvedInline } from "@/lib/documents/engine";
 import { PAPER_MM } from "@/lib/documents/types";
@@ -152,6 +153,13 @@ function BlockContent({ block }: { block: ResolvedBlock }): ReactNode {
             ))}
           </tbody>
         </table>
+      );
+    case "richtext":
+      return (
+        <div
+          className="doc-richtext rte-content"
+          dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(block.html) }}
+        />
       );
     case "divider":
       return <hr className="my-1.5 border-0 border-t border-[#333]" />;

@@ -18,6 +18,7 @@ import {
   convertMillimetersToTwip,
 } from "docx";
 import type { ResolvedBlock, ResolvedInline, ComponentSource } from "@/lib/documents/engine";
+import { richTextToLines } from "@/lib/documents/blocks";
 import { renderDocument } from "@/lib/documents/engine";
 import { PAPER_MM, type PageConfig } from "@/lib/documents/types";
 import type { SuratWorkspacePayload } from "./server";
@@ -118,6 +119,21 @@ function blockToDocx(block: ResolvedBlock, page: PageConfig): Paragraph | Table 
       });
     case "pageBreak":
       return new Paragraph({ children: [new PageBreak()] });
+    case "richtext": {
+      const lines = richTextToLines(block.html);
+      return new Paragraph({
+        children: lines.map(
+          (line, index) =>
+            new TextRun({
+              text: line,
+              break: index > 0 ? 1 : undefined,
+              font: page.fontFamily,
+              size: Math.round(page.fontSize * 2),
+            }),
+        ),
+        spacing: { line: Math.round(page.lineHeight * 240), lineRule: "auto" },
+      });
+    }
     case "missingComponent":
       return new Paragraph({
         children: [

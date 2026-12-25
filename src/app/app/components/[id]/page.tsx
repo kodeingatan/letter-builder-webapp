@@ -39,6 +39,7 @@ export default async function ComponentEditorPage({
         category: item.category,
         updatedAt: item.updatedAt,
         usageCount: item.usageCount,
+        blocks: item.content.blocks,
       }))}
       tables={tablesWithFields()}
       letterFields={listAllLetterFields().map((field) => ({

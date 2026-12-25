@@ -142,6 +142,11 @@ export interface PageBreakBlock extends BlockBase {
   type: "pageBreak";
 }
 
+export interface RichTextBlock extends BlockBase {
+  type: "richtext";
+  html: string;
+}
+
 export type Block =
   | ParagraphBlock
   | HeadingBlock
@@ -152,7 +157,8 @@ export type Block =
   | ConditionalBlock
   | DividerBlock
   | SpacerBlock
-  | PageBreakBlock;
+  | PageBreakBlock
+  | RichTextBlock;
 
 export interface DocumentContent {
   version: 1;

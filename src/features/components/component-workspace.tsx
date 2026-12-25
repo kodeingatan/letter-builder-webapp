@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Files, MoreHorizontal, Save, SlidersHorizontal, Trash2 } from "lucide-react";
-import { DEFAULT_PAGE, type DocumentContent } from "@/lib/documents/types";
+import { blocksToHtml, componentExpandHtml, componentPreviewHtml, newId } from "@/lib/documents/blocks";
+import type { Block } from "@/lib/documents/types";
 import type { ComponentRecord } from "@/lib/entities";
 import type { TableWithFields } from "@/features/global-tables/server";
 import { Button } from "@/components/ui/button";
@@ -14,7 +15,7 @@ import { DropdownMenu } from "@/components/ui/menu";
 import { DrawerEmpty, DrawerItem, RightDrawer } from "@/components/ui/drawer";
 import { PageHeader, SearchInput } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
-import { DocumentEditor } from "@/components/editor/document-editor";
+import { RichTextEditor } from "@/components/editor/rich-text-editor";
 import { formatRelative } from "@/lib/utils";
 
 interface ComponentListItem {
@@ -23,13 +24,54 @@ interface ComponentListItem {
   category: string;
   updatedAt: string;
   usageCount: number;
+  blocks: Block[];
+}
+
+/**
+ * Splits editor HTML into saved blocks: each inserted component chip becomes a
+ * `componentRef` block, and the surrounding HTML stays as `richtext` blocks.
+ */
+function htmlToBlocks(html: string): Block[] {
+  if (!html.trim()) return [];
+  const container = document.createElement("div");
+  container.innerHTML = html;
+  const blocks: Block[] = [];
+  let buffer = "";
+
+  const flush = () => {
+    const content = buffer.trim();
+    buffer = "";
+    if (!content) return;
+    const probe = document.createElement("div");
+    probe.innerHTML = content;
+    if (!probe.textContent?.trim() && !probe.querySelector("img, hr, table")) return;
+    blocks.push({ id: newId("blk"), type: "richtext", html: content });
+  };
+
+  for (const node of Array.from(container.childNodes)) {
+    if (node instanceof HTMLElement && node.matches("div[data-component-id]")) {
+      flush();
+      const componentId = node.getAttribute("data-component-id");
+      if (!componentId) continue;
+      blocks.push({
+        id: newId("blk"),
+        type: "componentRef",
+        componentId,
+        note: node.getAttribute("data-component-name") || undefined,
+      });
+      continue;
+    }
+    if (node instanceof HTMLElement) buffer += node.outerHTML;
+    else if (node.textContent?.trim()) buffer += node.textContent;
+  }
+  flush();
+  return blocks;
 }
 
 export function ComponentWorkspace({
   component,
   components,
   tables,
-  letterFields,
   canEdit,
   usageCount = 0,
 }: {
@@ -47,7 +89,25 @@ export function ComponentWorkspace({
   const [category, setCategory] = useState(component.category);
   const [description, setDescription] = useState(component.description);
   const [tableId, setTableId] = useState<string | null>(component.tableId);
-  const [content, setContent] = useState<DocumentContent>(component.content);
+  const componentNames = useMemo(
+    () => Object.fromEntries(components.map((item) => [item.id, item.name])),
+    [components],
+  );
+  const insertableComponents = useMemo(() => {
+    const sources = Object.fromEntries(
+      components.map((item) => [item.id, { name: item.name, blocks: item.blocks }]),
+    );
+    return components
+      .filter((item) => item.id !== component.id)
+      .map((item) => ({
+        id: item.id,
+        name: item.name,
+        category: item.category,
+        previewHtml: componentPreviewHtml(item.blocks, sources),
+        editHtml: componentExpandHtml(item.blocks, sources),
+      }));
+  }, [components, component.id]);
+  const [html, setHtml] = useState(() => blocksToHtml(component.content.blocks, componentNames));
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -81,6 +141,7 @@ export function ComponentWorkspace({
   const save = async () => {
     setSaving(true);
     try {
+      const content = { version: 1, blocks: htmlToBlocks(html) };
       const response = await fetch(`/api/components/${component.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -169,25 +230,19 @@ export function ComponentWorkspace({
         }
       />
 
-      <DocumentEditor
+      <RichTextEditor
         key={component.id}
-        initialValue={content}
+        variant="page"
+        className="min-h-0 flex-1"
+        components={insertableComponents}
+        value={html}
         onChange={(next) => {
-          setContent(next);
+          setHtml(next);
           setDirty(true);
         }}
-        page={DEFAULT_PAGE}
-        onPageChange={() => undefined}
-        components={components.map((item) => ({
-          id: item.id,
-          name: item.name,
-          category: item.category,
-        }))}
-        tables={tables}
-        letterFields={letterFields}
-        activeTableId={tableId}
+        placeholder="Tulis konten component..."
+        ariaLabel={`Konten ${name}`}
         readOnly={!canEdit}
-        allowPageSettings={false}
       />
 
       <RightDrawer
