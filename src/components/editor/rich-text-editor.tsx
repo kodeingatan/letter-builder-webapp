@@ -1,34 +1,58 @@
 "use client";
 
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
-import type { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { Placeholder } from "@tiptap/extensions";
 import { TextAlign } from "@tiptap/extension-text-align";
 import { Highlight } from "@tiptap/extension-highlight";
 import { TextStyle } from "@tiptap/extension-text-style";
 import { Color } from "@tiptap/extension-color";
+import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
+import { Image as TiptapImage } from "@tiptap/extension-image";
+import { mergeAttributes } from "@tiptap/core";
 import {
   AlignCenter,
   AlignJustify,
   AlignLeft,
   AlignRight,
+  ArrowDownToLine,
+  ArrowLeftToLine,
+  ArrowRightToLine,
+  ArrowUpToLine,
   Bold,
+  CaseSensitive,
   Code,
+  Columns3,
   Eraser,
+  FlipHorizontal2,
+  FlipVertical2,
   Highlighter,
+  Image as ImageIcon,
+  ImagePlus,
   Italic,
   Link as LinkIcon,
   List,
   ListOrdered,
+  Merge,
   Minus,
+  PanelLeft,
+  PanelTop,
   Quote,
   Redo2,
+  Replace,
+  RotateCcw,
+  RotateCw,
+  Rows3,
+  Split,
   Strikethrough,
+  Table2,
+  Trash2,
   Underline,
   Undo2,
   Unlink,
+  Upload,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -42,9 +66,16 @@ interface RichTextEditorProps {
 }
 
 const HIGHLIGHT_COLOR = "#fef08a";
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+const GRID_ROWS = 8;
+const GRID_COLS = 8;
+const POPOVER_WIDTH = 256;
+const POPOVER_Z_INDEX = 9999;
+
+type ToolbarTab = "home" | "table" | "image";
 
 const CONTENT_CLASS = [
-  "min-h-[8rem] max-h-[50vh] overflow-y-auto px-3 py-2 text-[13px] leading-relaxed outline-none",
+  "rte-content min-h-[8rem] max-h-[50vh] overflow-y-auto px-3 py-2 text-[13px] leading-relaxed outline-none",
   "[&_p]:my-1",
   "[&_h1]:my-2 [&_h1]:text-lg [&_h1]:font-semibold [&_h1]:leading-tight",
   "[&_h2]:my-2 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:leading-tight",
@@ -84,7 +115,7 @@ function ToolButton({
       onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
       className={cn(
-        "flex h-7 min-w-7 items-center justify-center rounded-[4px] px-1.5 text-muted transition-colors",
+        "flex h-7 min-w-7 items-center justify-center gap-1 rounded-[4px] px-1.5 text-muted transition-colors",
         active ? "bg-brand/10 text-brand" : "hover:bg-warm hover:text-ink",
         disabled && "pointer-events-none opacity-40",
       )}
@@ -103,9 +134,151 @@ function normalizeHexColor(value: unknown): string {
   return /^#[0-9a-f]{6}$/i.test(color) ? color : "#000000";
 }
 
+const IMAGE_BORDERS: Record<string, string> = {
+  thin: "1px solid #c9c4bc",
+  medium: "2px solid #8a837a",
+  thick: "4px solid #2f2a24",
+};
+
+function parsePixelNumber(value: string | null): number | null {
+  if (!value) return null;
+  const match = /^(\d+(?:\.\d+)?)(px)?$/i.exec(value.trim());
+  if (!match) return null;
+  const num = Number(match[1]);
+  return Number.isFinite(num) && num > 0 ? Math.round(num) : null;
+}
+
+function normalizeRotation(value: unknown): number {
+  const num = Number(value) || 0;
+  return ((num % 360) + 360) % 360;
+}
+
+/**
+ * Image node with formatting attributes used by the contextual "Gambar" tab:
+ * size, alignment, rotation, flip, border, rounded corners, shadow and opacity.
+ * All formatting is stored as inline styles so it also shows in the preview.
+ */
+const ResizableImage = TiptapImage.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      width: {
+        default: null,
+        parseHTML: (element) =>
+          parsePixelNumber(element.style.width || element.getAttribute("width")),
+        renderHTML: () => ({}),
+      },
+      height: {
+        default: null,
+        parseHTML: (element) =>
+          parsePixelNumber(element.style.height || element.getAttribute("height")),
+        renderHTML: () => ({}),
+      },
+      align: {
+        default: "left",
+        parseHTML: (element) => {
+          const value = element.getAttribute("data-align");
+          return value === "center" || value === "right" ? value : "left";
+        },
+        renderHTML: () => ({}),
+      },
+      rotate: {
+        default: 0,
+        parseHTML: (element) => normalizeRotation(element.getAttribute("data-rotate")),
+        renderHTML: () => ({}),
+      },
+      flipH: {
+        default: false,
+        parseHTML: (element) => element.getAttribute("data-flip-h") === "true",
+        renderHTML: () => ({}),
+      },
+      flipV: {
+        default: false,
+        parseHTML: (element) => element.getAttribute("data-flip-v") === "true",
+        renderHTML: () => ({}),
+      },
+      border: {
+        default: "none",
+        parseHTML: (element) => {
+          const value = element.getAttribute("data-border");
+          return value && value in IMAGE_BORDERS ? value : "none";
+        },
+        renderHTML: () => ({}),
+      },
+      rounded: {
+        default: false,
+        parseHTML: (element) => element.getAttribute("data-rounded") === "true",
+        renderHTML: () => ({}),
+      },
+      shadow: {
+        default: false,
+        parseHTML: (element) => element.getAttribute("data-shadow") === "true",
+        renderHTML: () => ({}),
+      },
+      opacity: {
+        default: 100,
+        parseHTML: (element) => {
+          const value = Number(element.getAttribute("data-opacity"));
+          return Number.isFinite(value) && value >= 10 && value <= 100 ? value : 100;
+        },
+        renderHTML: () => ({}),
+      },
+    };
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    const attrs = node.attrs as Record<string, unknown>;
+    const width = typeof attrs.width === "number" ? attrs.width : null;
+    const height = typeof attrs.height === "number" ? attrs.height : null;
+    const align = attrs.align === "center" || attrs.align === "right" ? attrs.align : "left";
+    const rotate = normalizeRotation(attrs.rotate);
+    const flipH = Boolean(attrs.flipH);
+    const flipV = Boolean(attrs.flipV);
+    const border = typeof attrs.border === "string" ? IMAGE_BORDERS[attrs.border] : undefined;
+    const borderKey = border ? attrs.border : "none";
+    const rounded = Boolean(attrs.rounded);
+    const shadow = Boolean(attrs.shadow);
+    const rawOpacity = Number(attrs.opacity);
+    const opacity = Number.isFinite(rawOpacity) && rawOpacity >= 10 && rawOpacity <= 100 ? rawOpacity : 100;
+
+    const styles: string[] = [
+      "display:block",
+      "max-width:100%",
+      `margin:${align === "center" ? "6px auto" : align === "right" ? "6px 0 6px auto" : "6px auto 6px 0"}`,
+      `border-radius:${rounded ? "16px" : "4px"}`,
+    ];
+    if (width) styles.push(`width:${width}px`);
+    if (height) styles.push(`height:${height}px`);
+    if (border) styles.push(`border:${border}`);
+    if (shadow) styles.push("box-shadow:0 4px 12px rgba(0,0,0,0.22)");
+    if (rotate !== 0 || flipH || flipV) {
+      const scaleX = flipH ? -1 : 1;
+      const scaleY = flipV ? -1 : 1;
+      styles.push(`transform:rotate(${rotate}deg) scale(${scaleX}, ${scaleY})`);
+    }
+    if (opacity !== 100) styles.push(`opacity:${opacity / 100}`);
+
+    // Only write non-default data attributes so the saved HTML stays lean.
+    return [
+      "img",
+      mergeAttributes(HTMLAttributes, {
+        style: styles.join("; "),
+        "data-align": align !== "left" ? align : null,
+        "data-border": border ? borderKey : null,
+        "data-rotate": rotate !== 0 ? String(rotate) : null,
+        "data-flip-h": flipH ? "true" : null,
+        "data-flip-v": flipV ? "true" : null,
+        "data-rounded": rounded ? "true" : null,
+        "data-shadow": shadow ? "true" : null,
+        "data-opacity": opacity !== 100 ? String(opacity) : null,
+      }),
+    ];
+  },
+});
+
 /**
  * Rich text editor built on Tiptap. Stores HTML content and keeps it in sync
  * with the `value` prop, so it can be used both for new records and editing.
+ * Supports tables (with a contextual "Tabel" tab) and inline images.
  */
 export function RichTextEditor({
   value,
@@ -115,6 +288,21 @@ export function RichTextEditor({
   readOnly,
   ariaLabel,
 }: RichTextEditorProps) {
+  const [tab, setTab] = useState<ToolbarTab>("home");
+  const [openMenu, setOpenMenu] = useState<"table" | "image" | null>(null);
+  const [tableRows, setTableRows] = useState(3);
+  const [tableCols, setTableCols] = useState(3);
+  const [tableHeaderRow, setTableHeaderRow] = useState(true);
+  const [gridHover, setGridHover] = useState<{ rows: number; cols: number } | null>(null);
+  const [imageUrl, setImageUrl] = useState("");
+  const [imgWidthDraft, setImgWidthDraft] = useState("");
+  const [imgHeightDraft, setImgHeightDraft] = useState("");
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const tableAnchorRef = useRef<HTMLDivElement>(null);
+  const imageAnchorRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
@@ -133,6 +321,11 @@ export function RichTextEditor({
       Color,
       Highlight.configure({ multicolor: true }),
       TextAlign.configure({ types: ["heading", "paragraph"] }),
+      Table.configure({ resizable: true, lastColumnResizable: true }),
+      TableRow,
+      TableHeader,
+      TableCell,
+      ResizableImage.configure({ allowBase64: true }),
       Placeholder.configure({ placeholder: placeholder ?? "Tulis konten..." }),
     ],
     content: value,
@@ -156,6 +349,18 @@ export function RichTextEditor({
     selector: ({ editor: current }) => {
       if (!current) return null;
       const rawColor = current.getAttributes("textStyle").color;
+      const cellAlign = String(
+        current.getAttributes("tableCell").align ??
+          current.getAttributes("tableHeader").align ??
+          "left",
+      );
+      const inImage = current.isActive("image");
+      const imageAttrs = inImage ? current.getAttributes("image") : {};
+      const rawImageOpacity = Number(imageAttrs.opacity);
+      const imageBorder =
+        typeof imageAttrs.border === "string" && imageAttrs.border in IMAGE_BORDERS
+          ? imageAttrs.border
+          : "none";
       return {
         bold: current.isActive("bold"),
         italic: current.isActive("italic"),
@@ -168,6 +373,27 @@ export function RichTextEditor({
         orderedList: current.isActive("orderedList"),
         link: current.isActive("link"),
         highlight: current.isActive("highlight"),
+        inTable: current.isActive("table"),
+        inImage,
+        imageWidth: typeof imageAttrs.width === "number" ? imageAttrs.width : null,
+        imageHeight: typeof imageAttrs.height === "number" ? imageAttrs.height : null,
+        imageAlign:
+          imageAttrs.align === "center" || imageAttrs.align === "right"
+            ? imageAttrs.align
+            : "left",
+        imageRotate: normalizeRotation(imageAttrs.rotate),
+        imageFlipH: Boolean(imageAttrs.flipH),
+        imageFlipV: Boolean(imageAttrs.flipV),
+        imageBorder,
+        imageRounded: Boolean(imageAttrs.rounded),
+        imageShadow: Boolean(imageAttrs.shadow),
+        imageOpacity:
+          Number.isFinite(rawImageOpacity) && rawImageOpacity >= 10 && rawImageOpacity <= 100
+            ? rawImageOpacity
+            : 100,
+        headerCell: current.isActive("tableHeader"),
+        canMergeCells: current.can().mergeCells(),
+        cellAlign,
         block: current.isActive("heading", { level: 1 })
           ? "h1"
           : current.isActive("heading", { level: 2 })
@@ -189,6 +415,9 @@ export function RichTextEditor({
     },
   });
 
+  const inTable = Boolean(state?.inTable);
+  const inImage = Boolean(state?.inImage);
+
   useEffect(() => {
     if (!editor) return;
     editor.setEditable(!readOnly);
@@ -203,6 +432,44 @@ export function RichTextEditor({
     if (editor.isEmpty && (value === "" || value === "<p></p>")) return;
     editor.commands.setContent(value, { emitUpdate: false });
   }, [editor, value]);
+
+  // Hide a contextual tab when the selection no longer matches it.
+  useEffect(() => {
+    if (tab === "table" && !inTable) setTab("home");
+    else if (tab === "image" && !inImage) setTab("home");
+  }, [inTable, inImage, tab]);
+
+  // Keep the size inputs in sync with the selected image without
+  // overwriting what the user is typing.
+  useEffect(() => {
+    setImgWidthDraft(state?.imageWidth != null ? String(state.imageWidth) : "");
+    setImgHeightDraft(state?.imageHeight != null ? String(state.imageHeight) : "");
+  }, [state?.imageWidth, state?.imageHeight, inImage]);
+
+  // Close tool popovers on outside click, Escape, scroll or resize.
+  useEffect(() => {
+    if (!openMenu) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (toolbarRef.current?.contains(target)) return;
+      if (popoverRef.current?.contains(target)) return;
+      setOpenMenu(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpenMenu(null);
+    };
+    const onScrollOrResize = () => setOpenMenu(null);
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [openMenu]);
 
   const setLink = () => {
     if (!editor) return;
@@ -230,239 +497,1031 @@ export function RichTextEditor({
     editor.chain().focus().setTextAlign(align).run();
   };
 
+  const insertTable = (rows: number, cols: number) => {
+    if (!editor) return;
+    const safeRows = Math.min(30, Math.max(1, rows));
+    const safeCols = Math.min(12, Math.max(1, cols));
+    editor
+      .chain()
+      .focus()
+      .insertTable({ rows: safeRows, cols: safeCols, withHeaderRow: tableHeaderRow })
+      .run();
+    setOpenMenu(null);
+    setGridHover(null);
+  };
+
+  const insertImage = (src: string, alt?: string) => {
+    const url = src.trim();
+    if (!editor || !url) return;
+    editor.chain().focus().setImage({ src: url, alt }).run();
+    setOpenMenu(null);
+    setImageUrl("");
+  };
+
+  const updateImage = (attrs: Record<string, unknown>) => {
+    if (!editor) return;
+    editor.chain().updateAttributes("image", attrs).run();
+  };
+
+  const parseSizeInput = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const num = Number(trimmed);
+    if (!Number.isFinite(num)) return null;
+    return Math.max(16, Math.min(2000, Math.round(num)));
+  };
+
+  const applyImageSize = () => {
+    if (!editor || !inImage) return;
+    if (imgWidthDraft.trim() && !Number.isFinite(Number(imgWidthDraft))) return;
+    if (imgHeightDraft.trim() && !Number.isFinite(Number(imgHeightDraft))) return;
+    const width = parseSizeInput(imgWidthDraft);
+    const height = parseSizeInput(imgHeightDraft);
+    if (width === (state?.imageWidth ?? null) && height === (state?.imageHeight ?? null)) return;
+    setImgWidthDraft(width != null ? String(width) : "");
+    setImgHeightDraft(height != null ? String(height) : "");
+    updateImage({ width, height });
+  };
+
+  const hasPendingImageSize = () => {
+    const widthDraft = imgWidthDraft.trim();
+    const heightDraft = imgHeightDraft.trim();
+    const width = state?.imageWidth != null ? String(state.imageWidth) : "";
+    const height = state?.imageHeight != null ? String(state.imageHeight) : "";
+    return widthDraft !== width || heightDraft !== height;
+  };
+
+  const resetImageSize = () => {
+    setImgWidthDraft("");
+    setImgHeightDraft("");
+    updateImage({ width: null, height: null });
+  };
+
+  const setImageAlt = () => {
+    if (!editor) return;
+    const previous = String(editor.getAttributes("image").alt ?? "");
+    const input = window.prompt("Masukkan teks alternatif gambar:", previous);
+    if (input === null) return;
+    updateImage({ alt: input.trim() || null });
+  };
+
+  const readImageFile = (file: File, onData: (dataUrl: string, fileName: string) => void) => {
+    if (!file.type.startsWith("image/")) {
+      window.alert("File harus berupa gambar.");
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      window.alert("Ukuran gambar maksimal 2 MB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") onData(reader.result, file.name);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const onReplaceImageFile = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    readImageFile(file, (dataUrl) => {
+      updateImage({ src: dataUrl });
+    });
+  };
+
+  const onPickImageFile = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    readImageFile(file, (dataUrl, fileName) => insertImage(dataUrl, fileName));
+  };
+
+  // The popovers render in a portal on document.body so they are never clipped
+  // by dialog or editor containers, and always sit on the topmost layer.
+  const openMenuAt = (menu: "table" | "image") => {
+    const anchor = menu === "table" ? tableAnchorRef.current : imageAnchorRef.current;
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const left = Math.max(8, Math.min(rect.left, viewportWidth - POPOVER_WIDTH - 8));
+    const estimatedHeight = menu === "table" ? 270 : 215;
+    const below = rect.bottom + 4;
+    const top =
+      below + estimatedHeight > viewportHeight - 8 &&
+      rect.top - estimatedHeight - 4 >= 8
+        ? rect.top - estimatedHeight - 4
+        : Math.max(8, Math.min(below, viewportHeight - estimatedHeight - 8));
+    setMenuPos({ top, left });
+    setOpenMenu(menu);
+  };
+
+  const toggleTableMenu = () => {
+    if (openMenu === "table") {
+      setOpenMenu(null);
+      return;
+    }
+    openMenuAt("table");
+  };
+
+  const toggleImageMenu = () => {
+    if (openMenu === "image") {
+      setOpenMenu(null);
+      return;
+    }
+    openMenuAt("image");
+  };
+
+  const popoverStyle = menuPos
+    ? { top: menuPos.top, left: menuPos.left, zIndex: POPOVER_Z_INDEX }
+    : undefined;
+
   return (
     <div
       className={cn(
-        "relative flex flex-col overflow-hidden rounded-[6px] border border-line bg-canvas transition-[border-color,box-shadow] duration-100 focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/15",
+        "relative flex flex-col rounded-[6px] border border-line bg-canvas transition-[border-color,box-shadow] duration-100 focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/15",
         readOnly && "cursor-default bg-warm",
         className,
       )}
     >
       {!readOnly ? (
-        <div
-          role="toolbar"
-          aria-label="Format teks"
-          className="flex flex-wrap items-center gap-0.5 border-b border-line bg-warm/40 p-1.5"
-        >
-          <select
-            aria-label="Format blok"
-            title="Format blok"
-            value={state?.block ?? "p"}
-            disabled={!editor}
-            onChange={(event) => setHeading(event.target.value)}
-            className="h-7 rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40"
+        <div ref={toolbarRef} className="rounded-t-[6px]">
+          <div
+            role="tablist"
+            aria-label="Alat editor"
+            className="flex items-center gap-0.5 border-b border-line bg-warm/60 px-1.5 pt-1"
           >
-            <option value="p">Paragraf</option>
-            <option value="h1">Judul 1</option>
-            <option value="h2">Judul 2</option>
-            <option value="h3">Judul 3</option>
-          </select>
+            <button
+              type="button"
+              role="tab"
+              id="rte-tab-home"
+              aria-selected={tab === "home"}
+              aria-controls="rte-panel-home"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setTab("home");
+                setOpenMenu(null);
+              }}
+              className={cn(
+                "rounded-t-[4px] px-2.5 py-1 text-[11px] font-medium transition-colors",
+                tab === "home"
+                  ? "border border-b-0 border-line bg-canvas text-brand"
+                  : "text-muted hover:text-ink",
+              )}
+            >
+              Beranda
+            </button>
+            {inTable ? (
+              <button
+                type="button"
+                role="tab"
+                id="rte-tab-table"
+                aria-selected={tab === "table"}
+                aria-controls="rte-panel-table"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  setTab("table");
+                  setOpenMenu(null);
+                }}
+                className={cn(
+                  "flex items-center gap-1 rounded-t-[4px] px-2.5 py-1 text-[11px] font-medium transition-colors",
+                  tab === "table"
+                    ? "border border-b-0 border-line bg-canvas text-brand"
+                    : "text-muted hover:text-ink",
+                )}
+              >
+                <Table2 className="h-3 w-3" />
+                Tabel
+              </button>
+            ) : null}
+            {inImage ? (
+              <button
+                type="button"
+                role="tab"
+                id="rte-tab-image"
+                aria-selected={tab === "image"}
+                aria-controls="rte-panel-image"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  setTab("image");
+                  setOpenMenu(null);
+                }}
+                className={cn(
+                  "flex items-center gap-1 rounded-t-[4px] px-2.5 py-1 text-[11px] font-medium transition-colors",
+                  tab === "image"
+                    ? "border border-b-0 border-line bg-canvas text-brand"
+                    : "text-muted hover:text-ink",
+                )}
+              >
+                <ImageIcon className="h-3 w-3" />
+                Gambar
+              </button>
+            ) : null}
+          </div>
 
-          <ToolbarDivider />
+          {tab === "home" ? (
+            <div
+              id="rte-panel-home"
+              role="tabpanel"
+              aria-labelledby="rte-tab-home"
+              className="relative flex flex-wrap items-center gap-0.5 border-b border-line bg-warm/40 p-1.5"
+            >
+              <select
+                aria-label="Format blok"
+                title="Format blok"
+                value={state?.block ?? "p"}
+                disabled={!editor}
+                onChange={(event) => setHeading(event.target.value)}
+                className="h-7 rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40"
+              >
+                <option value="p">Paragraf</option>
+                <option value="h1">Judul 1</option>
+                <option value="h2">Judul 2</option>
+                <option value="h3">Judul 3</option>
+              </select>
 
-          <ToolButton
-            title="Tebal"
-            active={state?.bold}
-            disabled={!editor}
-            onClick={() => editor?.chain().focus().toggleBold().run()}
-          >
-            <Bold className="h-3.5 w-3.5" />
-          </ToolButton>
-          <ToolButton
-            title="Miring"
-            active={state?.italic}
-            disabled={!editor}
-            onClick={() => editor?.chain().focus().toggleItalic().run()}
-          >
-            <Italic className="h-3.5 w-3.5" />
-          </ToolButton>
-          <ToolButton
-            title="Garis bawah"
-            active={state?.underline}
-            disabled={!editor}
-            onClick={() => editor?.chain().focus().toggleUnderline().run()}
-          >
-            <Underline className="h-3.5 w-3.5" />
-          </ToolButton>
-          <ToolButton
-            title="Coret"
-            active={state?.strike}
-            disabled={!editor}
-            onClick={() => editor?.chain().focus().toggleStrike().run()}
-          >
-            <Strikethrough className="h-3.5 w-3.5" />
-          </ToolButton>
-          <ToolButton
-            title="Kode inline"
-            active={state?.code}
-            disabled={!editor}
-            onClick={() => editor?.chain().focus().toggleCode().run()}
-          >
-            <Code className="h-3.5 w-3.5" />
-          </ToolButton>
+              <ToolbarDivider />
 
-          <ToolbarDivider />
+              <ToolButton
+                title="Tebal"
+                active={state?.bold}
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().toggleBold().run()}
+              >
+                <Bold className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Miring"
+                active={state?.italic}
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().toggleItalic().run()}
+              >
+                <Italic className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Garis bawah"
+                active={state?.underline}
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().toggleUnderline().run()}
+              >
+                <Underline className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Coret"
+                active={state?.strike}
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().toggleStrike().run()}
+              >
+                <Strikethrough className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Kode inline"
+                active={state?.code}
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().toggleCode().run()}
+              >
+                <Code className="h-3.5 w-3.5" />
+              </ToolButton>
 
-          <ToolButton
-            title="Rata kiri"
-            active={state?.align === "left"}
-            disabled={!editor}
-            onClick={() => setAlign("left")}
-          >
-            <AlignLeft className="h-3.5 w-3.5" />
-          </ToolButton>
-          <ToolButton
-            title="Rata tengah"
-            active={state?.align === "center"}
-            disabled={!editor}
-            onClick={() => setAlign("center")}
-          >
-            <AlignCenter className="h-3.5 w-3.5" />
-          </ToolButton>
-          <ToolButton
-            title="Rata kanan"
-            active={state?.align === "right"}
-            disabled={!editor}
-            onClick={() => setAlign("right")}
-          >
-            <AlignRight className="h-3.5 w-3.5" />
-          </ToolButton>
-          <ToolButton
-            title="Rata kiri-kanan"
-            active={state?.align === "justify"}
-            disabled={!editor}
-            onClick={() => setAlign("justify")}
-          >
-            <AlignJustify className="h-3.5 w-3.5" />
-          </ToolButton>
+              <ToolbarDivider />
 
-          <ToolbarDivider />
+              <ToolButton
+                title="Rata kiri"
+                active={state?.align === "left"}
+                disabled={!editor}
+                onClick={() => setAlign("left")}
+              >
+                <AlignLeft className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Rata tengah"
+                active={state?.align === "center"}
+                disabled={!editor}
+                onClick={() => setAlign("center")}
+              >
+                <AlignCenter className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Rata kanan"
+                active={state?.align === "right"}
+                disabled={!editor}
+                onClick={() => setAlign("right")}
+              >
+                <AlignRight className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Rata kiri-kanan"
+                active={state?.align === "justify"}
+                disabled={!editor}
+                onClick={() => setAlign("justify")}
+              >
+                <AlignJustify className="h-3.5 w-3.5" />
+              </ToolButton>
 
-          <ToolButton
-            title="List tak berurut"
-            active={state?.bulletList}
-            disabled={!editor}
-            onClick={() => editor?.chain().focus().toggleBulletList().run()}
-          >
-            <List className="h-3.5 w-3.5" />
-          </ToolButton>
-          <ToolButton
-            title="List berurut"
-            active={state?.orderedList}
-            disabled={!editor}
-            onClick={() => editor?.chain().focus().toggleOrderedList().run()}
-          >
-            <ListOrdered className="h-3.5 w-3.5" />
-          </ToolButton>
-          <ToolButton
-            title="Kutipan"
-            active={state?.blockquote}
-            disabled={!editor}
-            onClick={() => editor?.chain().focus().toggleBlockquote().run()}
-          >
-            <Quote className="h-3.5 w-3.5" />
-          </ToolButton>
-          <ToolButton
-            title="Blok kode"
-            active={state?.codeBlock}
-            disabled={!editor}
-            onClick={() => editor?.chain().focus().toggleCodeBlock().run()}
-          >
-            <Code className="h-3.5 w-3.5" />
-          </ToolButton>
+              <ToolbarDivider />
 
-          <ToolbarDivider />
+              <ToolButton
+                title="List tak berurut"
+                active={state?.bulletList}
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().toggleBulletList().run()}
+              >
+                <List className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="List berurut"
+                active={state?.orderedList}
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().toggleOrderedList().run()}
+              >
+                <ListOrdered className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Kutipan"
+                active={state?.blockquote}
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().toggleBlockquote().run()}
+              >
+                <Quote className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Blok kode"
+                active={state?.codeBlock}
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().toggleCodeBlock().run()}
+              >
+                <Code className="h-3.5 w-3.5" />
+              </ToolButton>
 
-          <ToolButton
-            title="Sorot teks"
-            active={state?.highlight}
-            disabled={!editor}
-            onClick={() =>
-              editor
-                ?.chain()
-                .focus()
-                .toggleHighlight({ color: HIGHLIGHT_COLOR })
-                .run()
-            }
-          >
-            <Highlighter className="h-3.5 w-3.5" />
-          </ToolButton>
-          <label
-            title="Warna teks"
-            className="relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-warm hover:text-ink"
-          >
-            <span className="pointer-events-none flex flex-col items-center text-[11px] font-semibold leading-none">
-              A
-              <span
-                className="mt-0.5 h-1 w-3 rounded-sm"
-                style={{ backgroundColor: state?.color ?? "#000000" }}
+              <ToolbarDivider />
+
+              <ToolButton
+                title="Sorot teks"
+                active={state?.highlight}
+                disabled={!editor}
+                onClick={() =>
+                  editor
+                    ?.chain()
+                    .focus()
+                    .toggleHighlight({ color: HIGHLIGHT_COLOR })
+                    .run()
+                }
+              >
+                <Highlighter className="h-3.5 w-3.5" />
+              </ToolButton>
+              <label
+                title="Warna teks"
+                className="relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-warm hover:text-ink"
+              >
+                <span className="pointer-events-none flex flex-col items-center text-[11px] font-semibold leading-none">
+                  A
+                  <span
+                    className="mt-0.5 h-1 w-3 rounded-sm"
+                    style={{ backgroundColor: state?.color ?? "#000000" }}
+                  />
+                </span>
+                <input
+                  type="color"
+                  aria-label="Warna teks"
+                  title="Warna teks"
+                  disabled={!editor}
+                  value={state?.color ?? "#000000"}
+                  onChange={(event) =>
+                    editor?.chain().focus().setColor(event.target.value).run()
+                  }
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default"
+                />
+              </label>
+              <ToolButton
+                title="Hapus format"
+                disabled={!editor}
+                onClick={() =>
+                  editor?.chain().focus().unsetAllMarks().clearNodes().run()
+                }
+              >
+                <Eraser className="h-3.5 w-3.5" />
+              </ToolButton>
+
+              <ToolbarDivider />
+
+              <ToolButton
+                title="Tautan"
+                active={state?.link}
+                disabled={!editor}
+                onClick={setLink}
+              >
+                <LinkIcon className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Hapus tautan"
+                disabled={!editor || !state?.link}
+                onClick={() =>
+                  editor?.chain().focus().extendMarkRange("link").unsetLink().run()
+                }
+              >
+                <Unlink className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Garis pemisah"
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().setHorizontalRule().run()}
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </ToolButton>
+
+              <ToolbarDivider />
+
+              {/* Insert table */}
+              <div ref={tableAnchorRef} className="relative">
+                <ToolButton
+                  title="Sisipkan tabel"
+                  active={openMenu === "table" || inTable}
+                  disabled={!editor}
+                  onClick={toggleTableMenu}
+                >
+                  <Table2 className="h-3.5 w-3.5" />
+                  <span className="text-[11px]">Tabel</span>
+                </ToolButton>
+                {openMenu === "table" && typeof document !== "undefined"
+                  ? createPortal(
+                      <div
+                        ref={popoverRef}
+                        style={popoverStyle}
+                        className="animate-fade fixed w-[16rem] rounded-[6px] border border-line bg-canvas p-2.5 shadow-float"
+                      >
+                    <p className="mb-1.5 text-[11px] font-medium text-ink">Pilih ukuran tabel</p>
+                    <div
+                      role="grid"
+                      aria-label="Pilih jumlah baris dan kolom"
+                      className="inline-grid grid-cols-8 gap-0.5"
+                      onMouseLeave={() => setGridHover(null)}
+                    >
+                      {Array.from({ length: GRID_ROWS }).map((_, rowIndex) =>
+                        Array.from({ length: GRID_COLS }).map((__, colIndex) => {
+                          const rows = rowIndex + 1;
+                          const cols = colIndex + 1;
+                          const active =
+                            gridHover !== null &&
+                            rows <= gridHover.rows &&
+                            cols <= gridHover.cols;
+                          return (
+                            <button
+                              key={`${rows}-${cols}`}
+                              type="button"
+                              title={`${rows} baris x ${cols} kolom`}
+                              aria-label={`${rows} baris ${cols} kolom`}
+                              onMouseDown={(event) => event.preventDefault()}
+                              onMouseEnter={() => setGridHover({ rows, cols })}
+                              onClick={() => insertTable(rows, cols)}
+                              className={cn(
+                                "h-4 w-4 rounded-[2px] border transition-colors",
+                                active
+                                  ? "border-brand bg-brand/25"
+                                  : "border-line bg-warm/50 hover:border-brand/60",
+                              )}
+                            />
+                          );
+                        }),
+                      )}
+                    </div>
+                    <p className="mt-1 text-[10.5px] text-faint">
+                      {gridHover
+                        ? `${gridHover.rows} baris x ${gridHover.cols} kolom`
+                        : "Arahkan kursor untuk memilih ukuran"}
+                    </p>
+
+                    <div className="mt-2.5 grid grid-cols-2 gap-2">
+                      <label className="flex flex-col gap-1 text-[11px] text-muted">
+                        Baris
+                        <input
+                          type="number"
+                          min={1}
+                          max={30}
+                          value={tableRows}
+                          onChange={(event) =>
+                            setTableRows(Math.max(1, Math.min(30, Number(event.target.value) || 1)))
+                          }
+                          className="h-7 w-full rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 text-[11px] text-muted">
+                        Kolom
+                        <input
+                          type="number"
+                          min={1}
+                          max={12}
+                          value={tableCols}
+                          onChange={(event) =>
+                            setTableCols(Math.max(1, Math.min(12, Number(event.target.value) || 1)))
+                          }
+                          className="h-7 w-full rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand"
+                        />
+                      </label>
+                    </div>
+                    <label className="mt-2 flex items-center gap-1.5 text-[11px] text-muted">
+                      <input
+                        type="checkbox"
+                        checked={tableHeaderRow}
+                        onChange={(event) => setTableHeaderRow(event.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#0075de]"
+                      />
+                      Baris judul (header)
+                    </label>
+                    <button
+                      type="button"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => insertTable(tableRows, tableCols)}
+                      className="mt-2.5 h-7 w-full rounded-[4px] bg-brand text-[11px] font-medium text-white transition-colors hover:bg-brand-strong"
+                    >
+                      Sisipkan tabel
+                    </button>
+                      </div>,
+                      document.body,
+                    )
+                  : null}
+              </div>
+
+              {/* Insert image */}
+              <div ref={imageAnchorRef} className="relative">
+                <ToolButton
+                  title="Sisipkan gambar"
+                  active={openMenu === "image"}
+                  disabled={!editor}
+                  onClick={toggleImageMenu}
+                >
+                  <ImagePlus className="h-3.5 w-3.5" />
+                  <span className="text-[11px]">Gambar</span>
+                </ToolButton>
+                {openMenu === "image" && typeof document !== "undefined"
+                  ? createPortal(
+                      <div
+                        ref={popoverRef}
+                        style={popoverStyle}
+                        className="animate-fade fixed w-[16rem] rounded-[6px] border border-line bg-canvas p-2.5 shadow-float"
+                      >
+                    <p className="mb-1.5 text-[11px] font-medium text-ink">Unggah gambar</p>
+                    <label className="flex h-8 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[4px] border border-dashed border-line-strong bg-warm/40 text-[11px] text-muted transition-colors hover:border-brand hover:text-brand">
+                      <Upload className="h-3.5 w-3.5" />
+                      Pilih file gambar
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        onChange={onPickImageFile}
+                      />
+                    </label>
+                    <p className="mt-1 text-[10.5px] text-faint">
+                      Format gambar, maksimal 2 MB. Gambar disimpan di dalam dokumen.
+                    </p>
+
+                    <p className="mt-2.5 mb-1.5 text-[11px] font-medium text-ink">
+                      Atau tempel URL gambar
+                    </p>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="url"
+                        placeholder="https://..."
+                        value={imageUrl}
+                        onChange={(event) => setImageUrl(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            insertImage(imageUrl);
+                          }
+                        }}
+                        className="h-7 min-w-0 flex-1 rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand"
+                      />
+                      <button
+                        type="button"
+                        disabled={!imageUrl.trim()}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => insertImage(imageUrl)}
+                        className="h-7 rounded-[4px] bg-brand px-2.5 text-[11px] font-medium text-white transition-colors hover:bg-brand-strong disabled:opacity-40"
+                      >
+                        Sisipkan
+                      </button>
+                    </div>
+                      </div>,
+                      document.body,
+                    )
+                  : null}
+              </div>
+
+              <ToolbarDivider />
+
+              <ToolButton
+                title="Urungkan"
+                disabled={!editor || !state?.canUndo}
+                onClick={() => editor?.chain().focus().undo().run()}
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Ulangi"
+                disabled={!editor || !state?.canRedo}
+                onClick={() => editor?.chain().focus().redo().run()}
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+              </ToolButton>
+            </div>
+          ) : tab === "image" ? (
+            <div
+              id="rte-panel-image"
+              role="tabpanel"
+              aria-labelledby="rte-tab-image"
+              className="flex flex-wrap items-center gap-0.5 border-b border-line bg-warm/40 p-1.5"
+              onMouseDownCapture={(event) => {
+                // Tool buttons keep focus in the size inputs (mousedown is
+                // prevented), so commit a pending size before any button action.
+                if (
+                  (event.target as HTMLElement).closest("button") &&
+                  hasPendingImageSize()
+                ) {
+                  applyImageSize();
+                }
+              }}
+            >
+              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
+                Perataan
+              </span>
+              <ToolButton
+                title="Rata kiri gambar"
+                active={state?.imageAlign === "left"}
+                disabled={!editor}
+                onClick={() => updateImage({ align: "left" })}
+              >
+                <AlignLeft className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Rata tengah gambar"
+                active={state?.imageAlign === "center"}
+                disabled={!editor}
+                onClick={() => updateImage({ align: "center" })}
+              >
+                <AlignCenter className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Rata kanan gambar"
+                active={state?.imageAlign === "right"}
+                disabled={!editor}
+                onClick={() => updateImage({ align: "right" })}
+              >
+                <AlignRight className="h-3.5 w-3.5" />
+              </ToolButton>
+
+              <ToolbarDivider />
+
+              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
+                Ukuran (px)
+              </span>
+              <input
+                type="number"
+                aria-label="Lebar gambar"
+                title="Lebar gambar (px)"
+                min={16}
+                max={2000}
+                placeholder="Lebar"
+                value={imgWidthDraft}
+                disabled={!editor}
+                onChange={(event) => setImgWidthDraft(event.target.value)}
+                onBlur={applyImageSize}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    applyImageSize();
+                  }
+                }}
+                className="h-7 w-[4.5rem] rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40"
               />
-            </span>
-            <input
-              type="color"
-              aria-label="Warna teks"
-              title="Warna teks"
-              disabled={!editor}
-              value={state?.color ?? "#000000"}
-              onChange={(event) =>
-                editor?.chain().focus().setColor(event.target.value).run()
-              }
-              className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default"
-            />
-          </label>
-          <ToolButton
-            title="Hapus format"
-            disabled={!editor}
-            onClick={() =>
-              editor?.chain().focus().unsetAllMarks().clearNodes().run()
-            }
-          >
-            <Eraser className="h-3.5 w-3.5" />
-          </ToolButton>
+              <span className="text-[10px] text-faint">x</span>
+              <input
+                type="number"
+                aria-label="Tinggi gambar"
+                title="Tinggi gambar (px)"
+                min={16}
+                max={2000}
+                placeholder="Tinggi"
+                value={imgHeightDraft}
+                disabled={!editor}
+                onChange={(event) => setImgHeightDraft(event.target.value)}
+                onBlur={applyImageSize}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    applyImageSize();
+                  }
+                }}
+                className="h-7 w-[4.5rem] rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40"
+              />
+              <ToolButton
+                title="Reset ukuran gambar"
+                disabled={!editor}
+                onClick={resetImageSize}
+              >
+                <Eraser className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Reset</span>
+              </ToolButton>
 
-          <ToolbarDivider />
+              <ToolbarDivider />
 
-          <ToolButton
-            title="Tautan"
-            active={state?.link}
-            disabled={!editor}
-            onClick={setLink}
-          >
-            <LinkIcon className="h-3.5 w-3.5" />
-          </ToolButton>
-          <ToolButton
-            title="Hapus tautan"
-            disabled={!editor || !state?.link}
-            onClick={() =>
-              editor?.chain().focus().extendMarkRange("link").unsetLink().run()
-            }
-          >
-            <Unlink className="h-3.5 w-3.5" />
-          </ToolButton>
-          <ToolButton
-            title="Garis pemisah"
-            disabled={!editor}
-            onClick={() => editor?.chain().focus().setHorizontalRule().run()}
-          >
-            <Minus className="h-3.5 w-3.5" />
-          </ToolButton>
+              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
+                Putar & balik
+              </span>
+              <ToolButton
+                title="Putar 90 derajat ke kiri"
+                disabled={!editor}
+                onClick={() =>
+                  updateImage({ rotate: normalizeRotation((state?.imageRotate ?? 0) - 90) })
+                }
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Putar 90 derajat ke kanan"
+                disabled={!editor}
+                onClick={() =>
+                  updateImage({ rotate: normalizeRotation((state?.imageRotate ?? 0) + 90) })
+                }
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Balik horizontal"
+                active={state?.imageFlipH}
+                disabled={!editor}
+                onClick={() => updateImage({ flipH: !state?.imageFlipH })}
+              >
+                <FlipHorizontal2 className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Balik vertikal"
+                active={state?.imageFlipV}
+                disabled={!editor}
+                onClick={() => updateImage({ flipV: !state?.imageFlipV })}
+              >
+                <FlipVertical2 className="h-3.5 w-3.5" />
+              </ToolButton>
 
-          <ToolbarDivider />
+              <ToolbarDivider />
 
-          <ToolButton
-            title="Urungkan"
-            disabled={!editor || !state?.canUndo}
-            onClick={() => editor?.chain().focus().undo().run()}
-          >
-            <Undo2 className="h-3.5 w-3.5" />
-          </ToolButton>
-          <ToolButton
-            title="Ulangi"
-            disabled={!editor || !state?.canRedo}
-            onClick={() => editor?.chain().focus().redo().run()}
-          >
-            <Redo2 className="h-3.5 w-3.5" />
-          </ToolButton>
+              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
+                Gaya
+              </span>
+              <select
+                aria-label="Bingkai gambar"
+                title="Bingkai gambar"
+                value={state?.imageBorder ?? "none"}
+                disabled={!editor}
+                onChange={(event) => updateImage({ border: event.target.value })}
+                className="h-7 rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40"
+              >
+                <option value="none">Tanpa bingkai</option>
+                <option value="thin">Bingkai tipis</option>
+                <option value="medium">Bingkai sedang</option>
+                <option value="thick">Bingkai tebal</option>
+              </select>
+              <ToolButton
+                title="Sudut membulat"
+                active={state?.imageRounded}
+                disabled={!editor}
+                onClick={() => updateImage({ rounded: !state?.imageRounded })}
+              >
+                <span className="text-[11px]">Membulat</span>
+              </ToolButton>
+              <ToolButton
+                title="Bayangan gambar"
+                active={state?.imageShadow}
+                disabled={!editor}
+                onClick={() => updateImage({ shadow: !state?.imageShadow })}
+              >
+                <span className="text-[11px]">Bayangan</span>
+              </ToolButton>
+
+              <ToolbarDivider />
+
+              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
+                Transparansi
+              </span>
+              <input
+                type="range"
+                aria-label="Transparansi gambar"
+                title="Transparansi gambar"
+                min={10}
+                max={100}
+                step={5}
+                value={state?.imageOpacity ?? 100}
+                disabled={!editor}
+                onChange={(event) => updateImage({ opacity: Number(event.target.value) })}
+                className="h-7 w-24 accent-[#0075de] disabled:opacity-40"
+              />
+              <span className="w-9 text-[10px] text-muted">{state?.imageOpacity ?? 100}%</span>
+
+              <ToolbarDivider />
+
+              <ToolButton title="Teks alternatif gambar" disabled={!editor} onClick={setImageAlt}>
+                <CaseSensitive className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Alt</span>
+              </ToolButton>
+              <label
+                title="Ganti gambar"
+                className="flex h-7 cursor-pointer items-center justify-center gap-1 rounded-[4px] px-1.5 text-muted transition-colors hover:bg-warm hover:text-ink"
+              >
+                <Replace className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Ganti</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={!editor}
+                  className="sr-only"
+                  onChange={onReplaceImageFile}
+                />
+              </label>
+              <ToolButton
+                title="Hapus gambar"
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().deleteSelection().run()}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Hapus gambar</span>
+              </ToolButton>
+            </div>
+          ) : (
+            <div
+              id="rte-panel-table"
+              role="tabpanel"
+              aria-labelledby="rte-tab-table"
+              className="flex flex-wrap items-center gap-0.5 border-b border-line bg-warm/40 p-1.5"
+            >
+              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
+                Baris
+              </span>
+              <ToolButton
+                title="Sisipkan baris di atas"
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().addRowBefore().run()}
+              >
+                <ArrowUpToLine className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Di atas</span>
+              </ToolButton>
+              <ToolButton
+                title="Sisipkan baris di bawah"
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().addRowAfter().run()}
+              >
+                <ArrowDownToLine className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Di bawah</span>
+              </ToolButton>
+              <ToolButton
+                title="Hapus baris"
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().deleteRow().run()}
+              >
+                <Rows3 className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Hapus baris</span>
+              </ToolButton>
+
+              <ToolbarDivider />
+
+              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
+                Kolom
+              </span>
+              <ToolButton
+                title="Sisipkan kolom di kiri"
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().addColumnBefore().run()}
+              >
+                <ArrowLeftToLine className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Di kiri</span>
+              </ToolButton>
+              <ToolButton
+                title="Sisipkan kolom di kanan"
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().addColumnAfter().run()}
+              >
+                <ArrowRightToLine className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Di kanan</span>
+              </ToolButton>
+              <ToolButton
+                title="Hapus kolom"
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().deleteColumn().run()}
+              >
+                <Columns3 className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Hapus kolom</span>
+              </ToolButton>
+
+              <ToolbarDivider />
+
+              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
+                Sel
+              </span>
+              <ToolButton
+                title="Gabung sel"
+                disabled={!editor || !state?.canMergeCells}
+                onClick={() => editor?.chain().focus().mergeCells().run()}
+              >
+                <Merge className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Gabung</span>
+              </ToolButton>
+              <ToolButton
+                title="Pisah sel"
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().splitCell().run()}
+              >
+                <Split className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Pisah</span>
+              </ToolButton>
+
+              <ToolbarDivider />
+
+              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
+                Judul
+              </span>
+              <ToolButton
+                title="Jadikan / batalkan baris judul"
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().toggleHeaderRow().run()}
+              >
+                <PanelTop className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Baris judul</span>
+              </ToolButton>
+              <ToolButton
+                title="Jadikan / batalkan kolom judul"
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().toggleHeaderColumn().run()}
+              >
+                <PanelLeft className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Kolom judul</span>
+              </ToolButton>
+              <ToolButton
+                title="Jadikan / batalkan sel judul"
+                active={state?.headerCell}
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().toggleHeaderCell().run()}
+              >
+                <Table2 className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Sel judul</span>
+              </ToolButton>
+
+              <ToolbarDivider />
+
+              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
+                Perataan sel
+              </span>
+              <ToolButton
+                title="Rata kiri sel"
+                active={state?.cellAlign === "left"}
+                disabled={!editor}
+                onClick={() =>
+                  editor?.chain().focus().setCellAttribute("align", "left").run()
+                }
+              >
+                <AlignLeft className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Rata tengah sel"
+                active={state?.cellAlign === "center"}
+                disabled={!editor}
+                onClick={() =>
+                  editor?.chain().focus().setCellAttribute("align", "center").run()
+                }
+              >
+                <AlignCenter className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Rata kanan sel"
+                active={state?.cellAlign === "right"}
+                disabled={!editor}
+                onClick={() =>
+                  editor?.chain().focus().setCellAttribute("align", "right").run()
+                }
+              >
+                <AlignRight className="h-3.5 w-3.5" />
+              </ToolButton>
+              <ToolButton
+                title="Rata kiri-kanan sel"
+                active={state?.cellAlign === "justify"}
+                disabled={!editor}
+                onClick={() =>
+                  editor?.chain().focus().setCellAttribute("align", "justify").run()
+                }
+              >
+                <AlignJustify className="h-3.5 w-3.5" />
+              </ToolButton>
+
+              <ToolbarDivider />
+
+              <ToolButton
+                title="Hapus tabel"
+                disabled={!editor}
+                onClick={() => editor?.chain().focus().deleteTable().run()}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Hapus tabel</span>
+              </ToolButton>
+            </div>
+          )}
         </div>
       ) : null}
 
