@@ -23,7 +23,11 @@ export type GlobalFieldType =
   | "boolean"
   | "email"
   | "rich_text"
-  | "operation";
+  | "operation"
+  | "relation"
+  | "relation_multiple";
+
+export const INTERNAL_RELATION_ID_FIELD = "__id";
 
 export interface FieldRelation {
   alias: string;
@@ -32,9 +36,16 @@ export interface FieldRelation {
   targetField: string;
 }
 
+export interface RelationFieldConfig {
+  targetTableId: string;
+  valueField: string;
+  displayField: string;
+}
+
 export interface OperationConfig {
   code: string;
   relations: FieldRelation[];
+  relation?: RelationFieldConfig;
 }
 
 export const EMPTY_OPERATION_CONFIG: OperationConfig = { code: "", relations: [] };
@@ -51,7 +62,7 @@ export interface GlobalField {
   config: OperationConfig;
 }
 
-export type FieldValue = string | number | boolean | null;
+export type FieldValue = string | number | boolean | null | string[];
 
 export interface GlobalRecord {
   id: string;
@@ -61,6 +72,25 @@ export interface GlobalRecord {
   createdAt: string;
   updatedAt: string;
   deletedAt: string | null;
+}
+
+export interface RelationSourceField {
+  name: string;
+  label: string;
+  type: GlobalFieldType;
+}
+
+export interface RelationSourceRecord {
+  id: string;
+  data: Record<string, FieldValue>;
+}
+
+export interface RelationSourceTable {
+  id: string;
+  name: string;
+  slug: string;
+  fields: RelationSourceField[];
+  records: RelationSourceRecord[];
 }
 
 export interface ComponentRecord {
@@ -220,6 +250,17 @@ function mapOperationConfig(raw: unknown): OperationConfig {
             targetField: String(item.targetField ?? ""),
           }))
       : [],
+    relation: mapRelationConfig(parsed.relation),
+  };
+}
+
+function mapRelationConfig(raw: unknown): RelationFieldConfig | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const value = raw as Partial<RelationFieldConfig>;
+  return {
+    targetTableId: String(value.targetTableId ?? ""),
+    valueField: String(value.valueField ?? ""),
+    displayField: String(value.displayField ?? ""),
   };
 }
 

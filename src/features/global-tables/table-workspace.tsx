@@ -1,6 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+} from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowDown,
@@ -10,6 +17,7 @@ import {
   Columns3,
   Eye,
   Files,
+  GripVertical,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -17,13 +25,16 @@ import {
   Settings2,
   Table2,
   Trash2,
+  X,
 } from "lucide-react";
 import type {
   FieldRelation,
+  FieldValue,
   GlobalField,
   GlobalFieldType,
   GlobalRecord,
   GlobalTable,
+  RelationSourceTable,
 } from "@/lib/entities";
 import { formatDateTime, formatRelative } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -38,6 +49,14 @@ import { useToast } from "@/components/ui/toast";
 import { NewTableButton } from "./new-table-button";
 import { RichTextEditor } from "@/components/editor/rich-text-editor";
 import DOMPurify from "isomorphic-dompurify";
+import { RelationPickerDialog, RelationValueInput } from "./relation-picker";
+import {
+  INTERNAL_RELATION_ID_FIELD,
+  fieldRelationConfig,
+  isRelationFieldType,
+  relationDisplayText,
+  relationValuesOf,
+} from "./relation-helpers";
 
 type Tab = "structure" | "data" | "recycle";
 type BulkAction = "delete" | "restore" | "purge";
@@ -57,20 +76,34 @@ type DataColumn =
 function columnCellValue(
   record: GlobalRecord,
   column: DataColumn,
+  relationSources: RelationSourceTable[],
 ): string | number | boolean | null {
   if (column.kind === "meta") {
     return column.key === "created_at" ? record.createdAt : record.updatedAt;
   }
-  return record.data[column.field.name] ?? null;
+  const raw = record.data[column.field.name] ?? null;
+  if (isRelationFieldType(column.field.type)) {
+    return relationDisplayText(column.field, raw, relationSources) || null;
+  }
+  if (Array.isArray(raw)) return raw.join(", ");
+  return raw;
 }
 
-function columnSearchText(record: GlobalRecord, column: DataColumn): string {
-  const value = columnCellValue(record, column);
+function columnSearchText(
+  record: GlobalRecord,
+  column: DataColumn,
+  relationSources: RelationSourceTable[],
+): string {
+  const value = columnCellValue(record, column, relationSources);
   if (column.kind === "meta") {
     return `${formatDateTime(String(value ?? ""))} ${String(value ?? "")}`.toLowerCase();
   }
   if (column.field.type === "boolean") {
     return value ? "ya true 1" : "tidak false 0";
+  }
+  if (isRelationFieldType(column.field.type)) {
+    const raw = record.data[column.field.name] ?? null;
+    return `${relationDisplayText(column.field, raw, relationSources)} ${relationValuesOf(raw).join(" ")}`.toLowerCase();
   }
   return String(value ?? "").toLowerCase();
 }
@@ -80,9 +113,10 @@ function compareRecords(
   b: GlobalRecord,
   column: DataColumn,
   direction: "asc" | "desc",
+  relationSources: RelationSourceTable[],
 ): number {
-  const rawA = columnCellValue(a, column);
-  const rawB = columnCellValue(b, column);
+  const rawA = columnCellValue(a, column, relationSources);
+  const rawB = columnCellValue(b, column, relationSources);
   const emptyA = rawA === null || rawA === "";
   const emptyB = rawB === null || rawB === "";
   if (emptyA && emptyB) return 0;
@@ -125,6 +159,8 @@ const FIELD_TYPES: Array<{ value: GlobalFieldType; label: string }> = [
   { value: "email", label: "Surel" },
   { value: "rich_text", label: "Rich text" },
   { value: "operation", label: "Operasi" },
+  { value: "relation", label: "Relation" },
+  { value: "relation_multiple", label: "Relation multiple" },
 ];
 
 export function TableWorkspace({
@@ -134,6 +170,7 @@ export function TableWorkspace({
   deletedRecords: initialDeletedRecords,
   tables,
   operationTables,
+  relationSources: initialRelationSources,
   canEdit,
 }: {
   table: GlobalTable;
@@ -142,6 +179,7 @@ export function TableWorkspace({
   deletedRecords: GlobalRecord[];
   tables: GlobalTable[];
   operationTables: OperationTableDefinition[];
+  relationSources: RelationSourceTable[];
   canEdit: boolean;
 }) {
   const router = useRouter();
@@ -153,6 +191,21 @@ export function TableWorkspace({
   const [records, setRecords] = useState(initialRecords);
   const [deletedRecords, setDeletedRecords] = useState(initialDeletedRecords);
   const [tab, setTab] = useState<Tab>("structure");
+
+  const relationSources = useMemo<RelationSourceTable[]>(() => {
+    return initialRelationSources.map((source) => {
+      if (source.id !== table.id) return source;
+      return {
+        ...source,
+        fields: fields.map((field) => ({
+          name: field.name,
+          label: field.label,
+          type: field.type,
+        })),
+        records: records.map((record) => ({ id: record.id, data: record.data })),
+      };
+    });
+  }, [initialRelationSources, table.id, fields, records]);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerQuery, setDrawerQuery] = useState("");
@@ -174,6 +227,9 @@ export function TableWorkspace({
   });
   const [deleteField, setDeleteField] = useState<GlobalField | null>(null);
   const [deleteRecord, setDeleteRecord] = useState<GlobalRecord | null>(null);
+  const [draggingFieldId, setDraggingFieldId] = useState<string | null>(null);
+  const [dragOverFieldId, setDragOverFieldId] = useState<string | null>(null);
+  const [reorderingFields, setReorderingFields] = useState(false);
   const [deleteTableOpen, setDeleteTableOpen] = useState(false);
   const [recordDialogOpen, setRecordDialogOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -204,26 +260,35 @@ export function TableWorkspace({
       .filter(([, value]) => value.length > 0);
 
     let result = records.filter((record) => {
-      if (
-        term &&
-        !Object.values(record.data).some((value) => String(value ?? "").toLowerCase().includes(term))
-      ) {
-        return false;
+      if (term) {
+        const rawMatch = Object.values(record.data).some((value) =>
+          String(value ?? "").toLowerCase().includes(term),
+        );
+        const relationMatch = fields
+          .filter((field) => isRelationFieldType(field.type))
+          .some((field) =>
+            `${relationDisplayText(field, record.data[field.name], relationSources)} ${relationValuesOf(record.data[field.name]).join(" ")}`
+              .toLowerCase()
+              .includes(term),
+          );
+        if (!rawMatch && !relationMatch) return false;
       }
       return activeFilters.every(([column, value]) =>
-        columnSearchText(record, column).includes(value),
+        columnSearchText(record, column, relationSources).includes(value),
       );
     });
 
     if (sort) {
       const column = dataColumns.find((item) => item.id === sort.columnId);
       if (column) {
-        result = [...result].sort((a, b) => compareRecords(a, b, column, sort.direction));
+        result = [...result].sort((a, b) =>
+          compareRecords(a, b, column, sort.direction, relationSources),
+        );
       }
     }
 
     return result;
-  }, [records, recordQuery, dataColumns, columnFilters, sort]);
+  }, [records, recordQuery, dataColumns, columnFilters, sort, fields, relationSources]);
 
   const cycleSort = (columnId: string) => {
     setSort((current) => {
@@ -261,12 +326,20 @@ export function TableWorkspace({
   const filteredDeletedRecords = useMemo(() => {
     const term = recycleQuery.trim().toLowerCase();
     if (!term) return deletedRecords;
-    return deletedRecords.filter((record) =>
-      Object.values(record.data).some((value) =>
+    return deletedRecords.filter((record) => {
+      const rawMatch = Object.values(record.data).some((value) =>
         String(value ?? "").toLowerCase().includes(term),
-      ),
-    );
-  }, [deletedRecords, recycleQuery]);
+      );
+      if (rawMatch) return true;
+      return fields
+        .filter((field) => isRelationFieldType(field.type))
+        .some((field) =>
+          `${relationDisplayText(field, record.data[field.name], relationSources)} ${relationValuesOf(record.data[field.name]).join(" ")}`
+            .toLowerCase()
+            .includes(term),
+        );
+    });
+  }, [deletedRecords, recycleQuery, fields, relationSources]);
 
   const selectedVisibleIds = useMemo(
     () => filteredRecords.filter((record) => selectedIds.has(record.id)).map((record) => record.id),
@@ -352,6 +425,66 @@ export function TableWorkspace({
     }
   };
 
+  const moveField = async (sourceId: string, targetId: string) => {
+    if (sourceId === targetId || reorderingFields) return;
+    const sourceIndex = fields.findIndex((field) => field.id === sourceId);
+    const targetIndex = fields.findIndex((field) => field.id === targetId);
+    if (sourceIndex < 0 || targetIndex < 0) return;
+    const previous = fields;
+    const next = [...fields];
+    const [moved] = next.splice(sourceIndex, 1);
+    next.splice(targetIndex, 0, moved);
+    setFields(next.map((field, index) => ({ ...field, position: index })));
+    setReorderingFields(true);
+    try {
+      const response = await fetch(`/api/tables/${table.id}/fields`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fieldIds: next.map((field) => field.id) }),
+      });
+      const payload = (await response.json()) as { fields?: GlobalField[]; error?: string };
+      if (!response.ok || !payload.fields) {
+        setFields(previous);
+        toast.error(payload.error ?? "Gagal mengubah urutan field.");
+        return;
+      }
+      setFields(payload.fields);
+      router.refresh();
+    } catch {
+      setFields(previous);
+      toast.error("Koneksi gagal", "Urutan field dikembalikan.");
+    } finally {
+      setReorderingFields(false);
+    }
+  };
+
+  const handleFieldDragStart = (event: DragEvent<HTMLTableRowElement>, fieldId: string) => {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", fieldId);
+    setDraggingFieldId(fieldId);
+  };
+
+  const handleFieldDragOver = (event: DragEvent<HTMLTableRowElement>, fieldId: string) => {
+    if (!canEdit || reorderingFields) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    if (dragOverFieldId !== fieldId) setDragOverFieldId(fieldId);
+  };
+
+  const handleFieldDrop = (event: DragEvent<HTMLTableRowElement>, fieldId: string) => {
+    event.preventDefault();
+    const sourceId = draggingFieldId ?? event.dataTransfer.getData("text/plain");
+    setDraggingFieldId(null);
+    setDragOverFieldId(null);
+    if (!canEdit || reorderingFields || !sourceId) return;
+    void moveField(sourceId, fieldId);
+  };
+
+  const handleFieldDragEnd = () => {
+    setDraggingFieldId(null);
+    setDragOverFieldId(null);
+  };
+
   const saveTableSettings = async () => {
     setBusy(true);
     try {
@@ -395,7 +528,7 @@ export function TableWorkspace({
     }
   };
 
-  const saveRecord = async (record: GlobalRecord, data: Record<string, string | number | boolean | null>) => {
+  const saveRecord = async (record: GlobalRecord, data: Record<string, FieldValue>) => {
     const previous = records;
     setRecords((current) =>
       current.map((item) => (item.id === record.id ? { ...item, data } : item)),
@@ -614,9 +747,20 @@ export function TableWorkspace({
               />
             </div>
           ) : (
-            <table className="w-full border-collapse text-[12px]">
+            <>
+              {canEdit ? (
+                <div className="flex items-center gap-1.5 border-b border-line bg-warm/30 px-3 py-1.5 text-[11px] text-faint">
+                  <GripVertical className="h-3.5 w-3.5 shrink-0" />
+                  Seret baris untuk mengatur urutan field. Urutan ini dipakai saat menambah dan
+                  mengubah baris.
+                </div>
+              ) : null}
+              <table className="w-full border-collapse text-[12px]">
               <thead className="sticky top-0 z-10 bg-warm/95 text-left text-[10.5px] uppercase tracking-[0.05em] text-faint backdrop-blur">
                 <tr>
+                  <th className="w-8 border-b border-line px-2 py-2 text-center font-medium">
+                    <span className="sr-only">Urutan</span>
+                  </th>
                   <th className="border-b border-line px-3 py-2 font-medium">Label</th>
                   <th className="border-b border-line px-3 py-2 font-medium">Nama variabel</th>
                   <th className="border-b border-line px-3 py-2 font-medium">Tipe</th>
@@ -627,7 +771,34 @@ export function TableWorkspace({
               </thead>
               <tbody>
                 {fields.map((field) => (
-                  <tr key={field.id} className="group hover:bg-warm/40">
+                  <tr
+                    key={field.id}
+                    draggable={canEdit && !reorderingFields}
+                    onDragStart={(event) => handleFieldDragStart(event, field.id)}
+                    onDragOver={(event) => handleFieldDragOver(event, field.id)}
+                    onDrop={(event) => handleFieldDrop(event, field.id)}
+                    onDragEnd={handleFieldDragEnd}
+                    className={`group hover:bg-warm/40 ${
+                      draggingFieldId === field.id ? "opacity-45" : ""
+                    } ${
+                      dragOverFieldId === field.id && draggingFieldId !== field.id
+                        ? "bg-brand/5"
+                        : ""
+                    }`}
+                  >
+                    <td className="border-b border-line px-2 py-1.5 text-center align-middle text-faint">
+                      {canEdit ? (
+                        <span
+                          className={`inline-flex cursor-grab items-center justify-center active:cursor-grabbing ${
+                            reorderingFields ? "cursor-wait opacity-50" : ""
+                          }`}
+                          title="Seret untuk mengubah urutan field"
+                          aria-hidden="true"
+                        >
+                          <GripVertical className="h-3.5 w-3.5" />
+                        </span>
+                      ) : null}
+                    </td>
                     <td className="border-b border-line px-3 py-1.5 font-medium text-ink">
                       {field.label}
                     </td>
@@ -650,6 +821,20 @@ export function TableWorkspace({
                         >
                           {field.config.code || "—"}
                         </code>
+                      ) : isRelationFieldType(field.type) ? (
+                        (() => {
+                          const config = fieldRelationConfig(field);
+                          if (!config) return "Konfigurasi belum lengkap";
+                          const target = operationTables.find(
+                            (item) => item.id === config.targetTableId,
+                          );
+                          const display =
+                            config.displayField === INTERNAL_RELATION_ID_FIELD
+                              ? "ID baris"
+                              : target?.fields.find((item) => item.name === config.displayField)
+                                  ?.label ?? config.displayField;
+                          return `→ ${target?.name ?? "Tabel tidak ditemukan"} · tampil: ${display}`;
+                        })()
                       ) : field.options.length > 0 ? (
                         field.options.join(", ")
                       ) : (
@@ -681,7 +866,8 @@ export function TableWorkspace({
                   </tr>
                 ))}
               </tbody>
-            </table>
+              </table>
+            </>
           )
         ) : fields.length === 0 ? (
           <div className="p-4">
@@ -802,7 +988,7 @@ export function TableWorkspace({
                         </td>
                         {visibleColumns.map((column) => {
                           if (column.kind === "meta") {
-                            const value = columnCellValue(record, column);
+                            const value = columnCellValue(record, column, relationSources);
                             return (
                               <td
                                 key={column.id}
@@ -822,6 +1008,7 @@ export function TableWorkspace({
                                 field={column.field}
                                 value={record.data[column.field.name] ?? null}
                                 readOnly={!canEdit}
+                                relationSources={relationSources}
                                 onSave={(value) =>
                                   saveRecord(record, { ...record.data, [column.field.name]: value })
                                 }
@@ -989,6 +1176,7 @@ export function TableWorkspace({
                               field={field}
                               value={record.data[field.name] ?? null}
                               readOnly
+                              relationSources={relationSources}
                               onSave={() => {}}
                             />
                           </td>
@@ -1140,6 +1328,7 @@ export function TableWorkspace({
                       field={field}
                       value={detailRecord.data[field.name] ?? null}
                       readOnly
+                      relationSources={relationSources}
                       onSave={() => {}}
                     />
                   </dd>
@@ -1273,6 +1462,7 @@ export function TableWorkspace({
       <AddRecordDialog
         open={recordDialogOpen}
         fields={fields}
+        relationSources={relationSources}
         onClose={() => setRecordDialogOpen(false)}
         onCreated={(record) => {
           setRecords((current) => [...current, record]);
@@ -1290,21 +1480,28 @@ function RecordCell({
   field,
   value,
   readOnly,
+  relationSources,
   onSave,
 }: {
   field: GlobalField;
-  value: string | number | boolean | null;
+  value: FieldValue;
   readOnly: boolean;
-  onSave: (value: string | number | boolean | null) => void;
+  relationSources: RelationSourceTable[];
+  onSave: (value: FieldValue) => void;
 }) {
-  const [local, setLocal] = useState(value);
+  const [local, setLocal] = useState<FieldValue>(value);
   const [richTextOpen, setRichTextOpen] = useState(false);
   const [richTextDraft, setRichTextDraft] = useState(String(value ?? ""));
   const baseClass =
     "w-full rounded-[3px] border border-transparent bg-transparent px-1.5 py-1 text-[12px] hover:border-line focus:border-brand focus:bg-canvas focus:outline-none";
 
   if (field.type === "operation") {
-    const text = value === null || value === undefined || value === "" ? "—" : String(value);
+    const text =
+      value === null || value === undefined || value === ""
+        ? "—"
+        : Array.isArray(value)
+          ? value.join(", ")
+          : String(value);
     return (
       <span
         className="block whitespace-pre-wrap break-words px-1.5 py-1 text-[12px] text-muted"
@@ -1312,6 +1509,19 @@ function RecordCell({
       >
         {text}
       </span>
+    );
+  }
+
+  if (isRelationFieldType(field.type)) {
+    return (
+      <RelationValueInput
+        field={field}
+        value={value}
+        sources={relationSources}
+        readOnly={readOnly}
+        compact
+        onChange={readOnly ? undefined : (next) => onSave(next)}
+      />
     );
   }
 
@@ -1737,6 +1947,17 @@ function OperationCodeEditor({
   );
 }
 
+const RELATION_VALUE_TYPES = new Set(["text", "longtext", "number", "date", "select", "email"]);
+
+function defaultRelationDisplayField(
+  fields: Array<{ name: string; label: string; type: string }>,
+): string {
+  const preferred = fields.find((item) => ["nama", "name", "label", "judul"].includes(item.name));
+  if (preferred) return preferred.name;
+  const textField = fields.find((item) => ["text", "longtext", "email", "number"].includes(item.type));
+  return textField?.name ?? INTERNAL_RELATION_ID_FIELD;
+}
+
 function FieldDialog({
   open,
   field,
@@ -1764,6 +1985,15 @@ function FieldDialog({
   const [relations, setRelations] = useState<FieldRelation[]>(
     field?.config.relations.map((relation) => ({ ...relation })) ?? [],
   );
+  const [relationTableId, setRelationTableId] = useState(
+    field?.config.relation?.targetTableId ?? "",
+  );
+  const [relationValueField, setRelationValueField] = useState(
+    field?.config.relation?.valueField ?? INTERNAL_RELATION_ID_FIELD,
+  );
+  const [relationDisplayField, setRelationDisplayField] = useState(
+    field?.config.relation?.displayField ?? "",
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [autoName, setAutoName] = useState(!field);
@@ -1780,11 +2010,28 @@ function FieldDialog({
     setRequired(field?.required ?? false);
     setCode(field?.config.code ?? "");
     setRelations(field?.config.relations.map((relation) => ({ ...relation })) ?? []);
+    setRelationTableId(field?.config.relation?.targetTableId ?? "");
+    setRelationValueField(field?.config.relation?.valueField ?? INTERNAL_RELATION_ID_FIELD);
+    setRelationDisplayField(field?.config.relation?.displayField ?? "");
     setAutoName(!field);
     setError(null);
   }
 
   const localFields = currentFields.filter((item) => item.id !== field?.id);
+  const relationTarget = operationTables.find((item) => item.id === relationTableId) ?? null;
+  const relationValueFields = (relationTarget?.fields ?? []).filter((item) =>
+    RELATION_VALUE_TYPES.has(item.type),
+  );
+  const relationDisplayFields = (relationTarget?.fields ?? []).filter(
+    (item) => item.type !== "relation" && item.type !== "relation_multiple",
+  );
+
+  const handleRelationTargetTable = (nextTableId: string) => {
+    setRelationTableId(nextTableId);
+    const target = operationTables.find((item) => item.id === nextTableId);
+    setRelationValueField(INTERNAL_RELATION_ID_FIELD);
+    setRelationDisplayField(target ? defaultRelationDisplayField(target.fields) : "");
+  };
 
   const updateRelation = (index: number, patch: Partial<FieldRelation>) => {
     setRelations((current) =>
@@ -1865,6 +2112,13 @@ function FieldDialog({
       }
     }
 
+    if (isRelationFieldType(type)) {
+      if (!relationTableId || !relationValueField || !relationDisplayField) {
+        setError("Lengkapi tabel relasi, kolom nilai relasi, dan kolom tampilan relasi.");
+        return;
+      }
+    }
+
     setLoading(true);
     setError(null);
     try {
@@ -1887,7 +2141,17 @@ function FieldDialog({
                 : [],
             ...(type === "operation"
               ? { config: { code: code.trim(), relations: cleanRelations } }
-              : {}),
+              : isRelationFieldType(type)
+                ? {
+                    config: {
+                      relation: {
+                        targetTableId: relationTableId,
+                        valueField: relationValueField,
+                        displayField: relationDisplayField,
+                      },
+                    },
+                  }
+                : {}),
           }),
         },
       );
@@ -1993,6 +2257,68 @@ function FieldDialog({
             </label>
           </div>
         </div>
+        {isRelationFieldType(type) ? (
+          <div className="flex flex-col gap-2.5 rounded-[6px] border border-line bg-warm/30 p-2.5">
+            <div>
+              <div className="text-[12px] font-medium text-muted">Konfigurasi relasi</div>
+              <p className="text-[10.5px] text-faint">
+                Field ini menjadi kolom relasi pada tabel saat ini. Pilih tabel target, kolom
+                nilai yang disimpan, dan kolom yang ditampilkan.
+              </p>
+            </div>
+            <label className="flex flex-col gap-1 text-[10.5px] font-medium text-faint">
+              Tabel relasi
+              <Select
+                value={relationTableId}
+                onChange={(event) => handleRelationTargetTable(event.target.value)}
+                className="h-8 text-[11.5px]"
+              >
+                <option value="">Pilih tabel…</option>
+                {operationTables.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </Select>
+            </label>
+            {relationTarget ? (
+              <div className="grid gap-2 sm:grid-cols-2">
+                <label className="flex flex-col gap-1 text-[10.5px] font-medium text-faint">
+                  Kolom nilai relasi
+                  <Select
+                    value={relationValueField}
+                    onChange={(event) => setRelationValueField(event.target.value)}
+                    className="h-8 text-[11.5px]"
+                  >
+                    <option value={INTERNAL_RELATION_ID_FIELD}>ID baris (internal)</option>
+                    {relationValueFields.map((item) => (
+                      <option key={item.name} value={item.name}>
+                        {item.label} ({item.name})
+                      </option>
+                    ))}
+                  </Select>
+                </label>
+                <label className="flex flex-col gap-1 text-[10.5px] font-medium text-faint">
+                  Kolom tampilan
+                  <Select
+                    value={relationDisplayField}
+                    onChange={(event) => setRelationDisplayField(event.target.value)}
+                    className="h-8 text-[11.5px]"
+                  >
+                    <option value={INTERNAL_RELATION_ID_FIELD}>ID baris (internal)</option>
+                    {relationDisplayFields.map((item) => (
+                      <option key={item.name} value={item.name}>
+                        {item.label} ({item.name})
+                      </option>
+                    ))}
+                  </Select>
+                </label>
+              </div>
+            ) : (
+              <p className="text-[11px] text-faint">Pilih tabel relasi untuk melihat kolomnya.</p>
+            )}
+          </div>
+        ) : null}
         {type === "operation" ? (
           <div className="flex flex-col gap-2.5">
             <div>
@@ -2139,18 +2465,22 @@ function FieldDialog({
 function AddRecordDialog({
   open,
   fields,
+  relationSources,
   tableId,
   onClose,
   onCreated,
 }: {
   open: boolean;
   fields: GlobalField[];
+  relationSources: RelationSourceTable[];
   tableId: string;
   onClose: () => void;
   onCreated: (record: GlobalRecord) => void;
 }) {
   const toast = useToast();
-  const [values, setValues] = useState<Record<string, string>>({});
+  const [values, setValues] = useState<Record<string, string | string[]>>({});
+  const textValue = (raw: string | string[] | undefined) =>
+    Array.isArray(raw) ? raw.join(", ") : raw ?? "";
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [previewValues, setPreviewValues] = useState<Record<string, string | number>>({});
@@ -2252,7 +2582,8 @@ function AddRecordDialog({
             className={
               field.type === "rich_text" ||
               field.type === "longtext" ||
-              field.type === "operation"
+              field.type === "operation" ||
+              isRelationFieldType(field.type)
                 ? "sm:col-span-2"
                 : undefined
             }
@@ -2265,7 +2596,23 @@ function AddRecordDialog({
                 <span className="ml-0.5 text-danger">*</span>
               ) : null}
             </label>
-            {field.type === "operation" ? (
+            {isRelationFieldType(field.type) ? (
+              <RelationValueInput
+                field={field}
+                value={
+                  values[field.name] ??
+                  (field.type === "relation_multiple" ? [] : null)
+                }
+                sources={relationSources}
+                onChange={(next) =>
+                  setValues((current) => ({
+                    ...current,
+                    [field.name]: next === null ? "" : next,
+                  }))
+                }
+                className="mt-1.5 rounded-[6px] border-line bg-canvas"
+              />
+            ) : field.type === "operation" ? (
               <div
                 className="mt-1.5 min-h-9 rounded-[6px] border border-line bg-warm/50 px-2.5 py-2 text-[13px] text-muted"
                 aria-readonly="true"
@@ -2285,7 +2632,7 @@ function AddRecordDialog({
               </div>
             ) : field.type === "select" ? (
               <Select
-                value={values[field.name] ?? ""}
+                value={textValue(values[field.name])}
                 onChange={(event) =>
                   setValues((current) => ({ ...current, [field.name]: event.target.value }))
                 }
@@ -2301,7 +2648,7 @@ function AddRecordDialog({
             ) : field.type === "boolean" ? (
               <label className="mt-2 flex items-center gap-2 text-[12px] text-muted">
                 <Checkbox
-                  checked={values[field.name] === "true"}
+                  checked={textValue(values[field.name]) === "true"}
                   onChange={(event) =>
                     setValues((current) => ({
                       ...current,
@@ -2313,7 +2660,7 @@ function AddRecordDialog({
               </label>
             ) : field.type === "longtext" ? (
               <Textarea
-                value={values[field.name] ?? ""}
+                value={textValue(values[field.name])}
                 onChange={(event) =>
                   setValues((current) => ({ ...current, [field.name]: event.target.value }))
                 }
@@ -2322,7 +2669,7 @@ function AddRecordDialog({
               />
             ) : field.type === "rich_text" ? (
               <RichTextEditor
-                value={values[field.name] ?? ""}
+                value={textValue(values[field.name])}
                 onChange={(html) =>
                   setValues((current) => ({ ...current, [field.name]: html }))
                 }
@@ -2333,7 +2680,7 @@ function AddRecordDialog({
             ) : (
               <Input
                 type={field.type === "date" ? "date" : field.type === "number" ? "number" : field.type === "email" ? "email" : "text"}
-                value={values[field.name] ?? ""}
+                value={textValue(values[field.name])}
                 onChange={(event) =>
                   setValues((current) => ({ ...current, [field.name]: event.target.value }))
                 }

@@ -7,6 +7,7 @@ import {
   listTables,
   tablesWithFields,
 } from "@/features/global-tables/server";
+import { getRelationSourcesForTable } from "@/features/global-tables/relations";
 import { TableWorkspace } from "@/features/global-tables/table-workspace";
 
 export const dynamic = "force-dynamic";
@@ -38,6 +39,7 @@ export default async function TableDetailPage({
       deletedRecords={listDeletedRecords(id)}
       tables={listTables()}
       operationTables={tablesWithFields()}
+      relationSources={getRelationSourcesForTable(id)}
       canEdit={user?.role === "admin"}
     />
   );

@@ -3,6 +3,7 @@ import { getDb, parseJson } from "@database";
 import { mapAdministrasi, mapGlobalRecord, type FieldValue } from "@/lib/entities";
 import { evaluateConditions } from "@/lib/documents/engine";
 import type { RenderContext, RenderRecord } from "@/lib/documents/types";
+import { createTableRenderResolver } from "@/features/global-tables/relations";
 
 export interface SourceRecordRow {
   id: string;
@@ -63,6 +64,9 @@ export function getAdministrasiSource(administrasiId: string): AdministrasiSourc
     sources: {},
     sourceAliases: {},
   };
+  const resolver = createTableRenderResolver(table.id);
+  const renderData = (data: Record<string, FieldValue>): RenderRecord =>
+    resolver ? resolver(data) : (data as RenderRecord);
   const filtered =
     administrasi.filter.length === 0
       ? records
@@ -71,7 +75,7 @@ export function getAdministrasiSource(administrasiId: string): AdministrasiSourc
             administrasi.filter,
             "all",
             context,
-            [{ values: record.data as RenderRecord }],
+            [{ values: renderData(record.data) }],
           ),
         );
 
@@ -96,7 +100,7 @@ export function getAdministrasiSource(administrasiId: string): AdministrasiSourc
       return {
         id: record.id,
         label: String(label),
-        data: record.data,
+        data: renderData(record.data),
         status: (letter?.status as SourceRecordRow["status"] | undefined) ?? "none",
         suratId: letter?.id ?? null,
       };

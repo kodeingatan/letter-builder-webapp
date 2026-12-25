@@ -5,15 +5,18 @@ import {
   mapField,
   mapGlobalRecord,
   mapTable,
+  type FieldValue,
   type GlobalField,
   type GlobalFieldType,
   type GlobalRecord,
   type GlobalTable,
+  type RelationFieldConfig,
 } from "@/lib/entities";
 import { slugify } from "@/lib/utils";
 import type { z } from "zod";
 import type {
   fieldInputSchema,
+  fieldReorderSchema,
   fieldUpdateSchema,
   recordInputSchema,
   tableInputSchema,
@@ -25,10 +28,20 @@ import {
   recomputeOperationsAfterChange,
   validateOperationFieldCandidate,
 } from "./operations";
+import {
+  findRelationConfigReferences,
+  findRelationTableReferences,
+  getRelationConfig,
+  isRelationType,
+  normalizeRelationInput,
+  validateRelationConfig,
+  validateRelationRecordValue,
+} from "./relations";
 
 type TableInput = z.infer<typeof tableInputSchema>;
 type FieldInput = z.infer<typeof fieldInputSchema>;
 type FieldUpdate = z.infer<typeof fieldUpdateSchema>;
+type FieldReorder = z.infer<typeof fieldReorderSchema>;
 type RecordInput = z.infer<typeof recordInputSchema>;
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -126,7 +139,7 @@ export function updateTable(tableId: string, input: TableInput): GlobalTable {
 export interface TableDependency {
   id: string;
   name: string;
-  kind: "Component" | "Template" | "Administrasi" | "Operasi";
+  kind: "Component" | "Template" | "Administrasi" | "Operasi" | "Relasi";
 }
 
 export function getTableDependencies(tableId: string): TableDependency[] {
@@ -156,6 +169,14 @@ export function getTableDependencies(tableId: string): TableDependency[] {
   );
 
   dependencies.push(...getTableOperationDependencies(tableId));
+
+  for (const reference of findRelationTableReferences(tableId)) {
+    dependencies.push({
+      id: `rel:${reference.id}`,
+      name: `${reference.tableName}.${reference.fieldLabel}`,
+      kind: "Relasi",
+    });
+  }
 
   return dependencies;
 }
@@ -191,18 +212,27 @@ export function createField(tableId: string, input: FieldInput): GlobalField {
 
   const id = createId("fld");
   const isOperation = input.type === "operation";
+  const isRelation = isRelationType(input.type);
+  let config: GlobalField["config"] = { code: "", relations: [] };
+  if (isOperation) {
+    config = {
+      code: input.config?.code ?? "",
+      relations: input.config?.relations ?? [],
+    };
+  } else if (isRelation) {
+    const relation = validateRelationConfig(tableId, input.type, input.config?.relation);
+    config = { code: "", relations: [], relation };
+  }
   const candidate: GlobalField = {
     id,
     tableId,
     name: input.name,
     label: input.label,
     type: input.type,
-    options: isOperation ? [] : input.options ?? [],
+    options: isOperation || isRelation ? [] : input.options ?? [],
     required: isOperation ? false : input.required ?? false,
     position,
-    config: isOperation
-      ? input.config ?? { code: "", relations: [] }
-      : { code: "", relations: [] },
+    config,
   };
   if (isOperation) validateOperationFieldCandidate(candidate);
   const now = nowIso();
@@ -254,6 +284,20 @@ export function updateField(fieldId: string, input: FieldUpdate): GlobalField {
           .join(", ")}.`,
       );
     }
+
+    const relationReferences = findRelationConfigReferences(
+      existingField.tableId,
+      existingField.name,
+      fieldId,
+    );
+    if (relationReferences.length > 0) {
+      throw new ApiError(
+        409,
+        `Nama field "${existingField.name}" tidak dapat diubah karena dipakai pada relasi ${relationReferences
+          .map((item) => `${item.tableName}.${item.fieldLabel}`)
+          .join(", ")}.`,
+      );
+    }
   }
 
   const type = (input.type ?? existingField.type) as GlobalFieldType;
@@ -273,28 +317,59 @@ export function updateField(fieldId: string, input: FieldUpdate): GlobalField {
     }
   }
 
-  const nextConfig =
-    type === "operation"
-      ? input.config ?? existingField.config
-      : { code: "", relations: [] };
+  const nextIsOperation = type === "operation";
+  const nextIsRelation = isRelationType(type);
+  let nextConfig: GlobalField["config"];
+  if (nextIsOperation) {
+    if (existingField.type === "operation") {
+      nextConfig = {
+        code: input.config?.code ?? existingField.config.code,
+        relations: input.config?.relations ?? existingField.config.relations,
+      };
+    } else {
+      nextConfig = {
+        code: input.config?.code ?? "",
+        relations: input.config?.relations ?? [],
+      };
+    }
+  } else if (nextIsRelation) {
+    const relationInput =
+      input.config?.relation ??
+      (isRelationType(existingField.type) ? existingField.config.relation : undefined);
+    const relation = validateRelationConfig(existingField.tableId, type, relationInput);
+    nextConfig = { code: "", relations: [], relation };
+  } else {
+    nextConfig = { code: "", relations: [] };
+  }
   const candidate: GlobalField = {
     id: fieldId,
     tableId: existingField.tableId,
     name,
     label: input.label ?? existingField.label,
     type,
-    options: type === "operation" ? [] : input.options ?? existingField.options,
-    required: type === "operation" ? false : input.required ?? existingField.required,
+    options: nextIsOperation || nextIsRelation ? [] : input.options ?? existingField.options,
+    required: nextIsOperation ? false : input.required ?? existingField.required,
     position: input.position ?? existingField.position,
     config: nextConfig,
   };
 
-  if (type === "operation") validateOperationFieldCandidate(candidate);
+  if (nextIsOperation) validateOperationFieldCandidate(candidate);
+
+  const previousRelation = existingField.config.relation;
+  const nextRelation = nextConfig.relation;
+  const relationStorageChanged =
+    (isRelationType(existingField.type) || nextIsRelation) &&
+    (type !== existingField.type ||
+      !previousRelation ||
+      !nextRelation ||
+      previousRelation.targetTableId !== nextRelation.targetTableId ||
+      previousRelation.valueField !== nextRelation.valueField);
+  const shouldClearRecordField = relationStorageChanged;
 
   const now = nowIso();
   try {
     db.transaction(() => {
-      if (name !== existingField.name) {
+      if (name !== existingField.name || shouldClearRecordField) {
         const records = db
           .prepare("SELECT id, data FROM global_records WHERE table_id = ?")
           .all(existingField.tableId) as Array<{ id: string; data: string }>;
@@ -303,11 +378,17 @@ export function updateField(fieldId: string, input: FieldUpdate): GlobalField {
         );
         for (const record of records) {
           const data = parseJson<Record<string, unknown>>(record.data, {});
-          if (existingField.name in data) {
+          let changed = false;
+          if (name !== existingField.name && existingField.name in data) {
             data[name] = data[existingField.name];
             delete data[existingField.name];
-            updateRecordData.run(JSON.stringify(data), now, record.id);
+            changed = true;
           }
+          if (shouldClearRecordField && name in data) {
+            delete data[name];
+            changed = true;
+          }
+          if (changed) updateRecordData.run(JSON.stringify(data), now, record.id);
         }
       }
 
@@ -352,6 +433,37 @@ export function updateField(fieldId: string, input: FieldUpdate): GlobalField {
   }
 }
 
+export function reorderFields(tableId: string, input: FieldReorder): GlobalField[] {
+  const db = getDb();
+  if (!db.prepare("SELECT 1 FROM global_tables WHERE id = ?").get(tableId)) {
+    throw new ApiError(404, "Tabel tidak ditemukan.");
+  }
+  const current = db
+    .prepare("SELECT id FROM global_fields WHERE table_id = ? ORDER BY position, label")
+    .all(tableId) as Array<{ id: string }>;
+  const currentIds = new Set(current.map((row) => row.id));
+  const fieldIds = input.fieldIds;
+  if (
+    fieldIds.length !== current.length ||
+    new Set(fieldIds).size !== fieldIds.length ||
+    fieldIds.some((id) => !currentIds.has(id))
+  ) {
+    throw new ApiError(422, "Daftar urutan field tidak sesuai dengan field pada tabel ini.");
+  }
+  const now = nowIso();
+  db.transaction(() => {
+    const update = db.prepare(
+      "UPDATE global_fields SET position = ? WHERE id = ? AND table_id = ?",
+    );
+    fieldIds.forEach((id, index) => update.run(index, id, tableId));
+    db.prepare("UPDATE global_tables SET updated_at = ? WHERE id = ?").run(now, tableId);
+  })();
+  return db
+    .prepare("SELECT * FROM global_fields WHERE table_id = ? ORDER BY position, label")
+    .all(tableId)
+    .map((row) => mapField(row as Record<string, unknown>));
+}
+
 export function getFieldUsage(fieldName: string, tableId: string): number {
   const table = getTableSummary(tableId);
   if (!table) return 0;
@@ -392,6 +504,20 @@ export function deleteField(fieldId: string): { usage: number } {
     );
   }
 
+  const relationReferences = findRelationConfigReferences(
+    String(existing.table_id),
+    String(existing.name),
+    fieldId,
+  );
+  if (relationReferences.length > 0) {
+    throw new ApiError(
+      409,
+      `Field "${String(existing.label)}" masih dipakai pada relasi ${relationReferences
+        .map((item) => `${item.tableName}.${item.fieldLabel}`)
+        .join(", ")}.`,
+    );
+  }
+
   const usage = getFieldUsage(String(existing.name), String(existing.table_id));
   db.transaction(() => {
     db.prepare("DELETE FROM global_fields WHERE id = ?").run(fieldId);
@@ -413,9 +539,12 @@ export function deleteField(fieldId: string): { usage: number } {
 
 function coerceValue(
   field: GlobalField,
-  raw: string | number | boolean | null,
+  raw: FieldValue | undefined,
 ): string | number | boolean | null {
-  if (raw === null || raw === "") return null;
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (Array.isArray(raw)) {
+    throw new ApiError(422, `Field "${field.label}" tidak menerima beberapa nilai.`);
+  }
 
   switch (field.type) {
     case "number": {
@@ -451,7 +580,6 @@ function coerceValue(
       return value;
     }
     case "rich_text": {
-      // Sanitasi HTML sederhana: trim whitespace, tidak memotong teks
       const value = String(raw).trim();
       return value || null;
     }
@@ -466,12 +594,26 @@ function coerceValue(
 
 export function validateRecordData(
   fields: GlobalField[],
-  input: Record<string, string | number | boolean | null>,
-): Record<string, string | number | boolean | null> {
-  const data: Record<string, string | number | boolean | null> = {};
+  input: Record<string, FieldValue | undefined>,
+  previousData?: Record<string, FieldValue>,
+): Record<string, FieldValue> {
+  const data: Record<string, FieldValue> = {};
   for (const field of fields) {
     if (field.type === "operation") continue;
-    const value = coerceValue(field, input[field.name] ?? null);
+
+    if (isRelationType(field.type)) {
+      const value = normalizeRelationInput(field, input[field.name]);
+      validateRelationRecordValue(field, value, previousData?.[field.name], Boolean(previousData));
+      const empty =
+        value === null || (Array.isArray(value) && value.length === 0);
+      if (field.required && empty) {
+        throw new ApiError(422, `Field "${field.label}" wajib diisi.`);
+      }
+      data[field.name] = value;
+      continue;
+    }
+
+    const value = coerceValue(field, input[field.name]);
     if (field.required && (value === null || value === "")) {
       throw new ApiError(422, `Field "${field.label}" wajib diisi.`);
     }
@@ -515,7 +657,8 @@ export function updateRecord(recordId: string, input: RecordInput): GlobalRecord
   const table = getTable(String(existing.table_id));
   if (!table) throw new ApiError(404, "Tabel tidak ditemukan.");
 
-  const data = validateRecordData(table.fields, input.data);
+  const existingData = parseJson<Record<string, FieldValue>>(String(existing.data), {});
+  const data = validateRecordData(table.fields, input.data, existingData);
   const now = nowIso();
   db.transaction(() => {
     db.prepare("UPDATE global_records SET data = ?, updated_at = ? WHERE id = ?").run(

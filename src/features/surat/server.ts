@@ -21,6 +21,7 @@ import type {
   RenderRecord,
 } from "@/lib/documents/types";
 import { DEFAULT_PAGE } from "@/lib/documents/types";
+import { createTableRenderResolver } from "@/features/global-tables/relations";
 import { validateDocument } from "@/lib/documents/validate";
 import { evaluateConditions } from "@/lib/documents/engine";
 import { formatLetterNumber, nextSequence } from "@/lib/numbering";
@@ -81,7 +82,7 @@ function tableSlug(tableId: string | null): string | null {
 function toRenderRecord(data: Record<string, FieldValue>): RenderRecord {
   const record: RenderRecord = {};
   for (const [key, value] of Object.entries(data)) {
-    record[key] = value;
+    record[key] = Array.isArray(value) ? value.join(", ") : value;
   }
   return record;
 }
@@ -193,10 +194,11 @@ function filterRecords(
     sources: {},
     sourceAliases: {},
   };
+  const resolver = createTableRenderResolver(administrasi.dataSourceTableId);
 
   return records.filter((record) =>
     evaluateConditions(administrasi.filter, "all", context, [
-      { values: toRenderRecord(record.data) },
+      { values: resolver ? resolver(record.data) : toRenderRecord(record.data) },
     ]),
   );
 }
@@ -214,13 +216,17 @@ function buildSources(primaryTableId: string | null): {
 
   for (const table of tables) {
     sourceAliases[table.id] = table.slug;
+    const resolver = createTableRenderResolver(table.id);
     sources[table.id] = (
       getDb()
         .prepare(
           "SELECT data FROM global_records WHERE table_id = ? AND deleted_at IS NULL ORDER BY position, created_at",
         )
         .all(table.id) as Array<{ data: string }>
-    ).map((row) => toRenderRecord(parseJson<Record<string, FieldValue>>(row.data, {})));
+    ).map((row) => {
+      const data = parseJson<Record<string, FieldValue>>(row.data, {});
+      return resolver ? resolver(data) : toRenderRecord(data);
+    });
   }
 
   void primaryTableId;
@@ -250,7 +256,8 @@ export function getSuratWorkspace(suratId: string): SuratWorkspacePayload | null
     const record = source.records.find((entry) => entry.id === surat.recordId);
     activeData = record?.data ?? {};
   }
-  aliases[alias] = toRenderRecord(activeData);
+  const activeResolver = createTableRenderResolver(source.tableId);
+  aliases[alias] = activeResolver ? activeResolver(activeData) : toRenderRecord(activeData);
 
   const { sources, sourceAliases } = buildSources(administrasi.dataSourceTableId);
 
@@ -332,7 +339,7 @@ export function getSuratWorkspace(suratId: string): SuratWorkspacePayload | null
         nomor: surat.number,
         tanggal: surat.letterDate,
       },
-      record: toRenderRecord(activeData),
+      record: activeResolver ? activeResolver(activeData) : toRenderRecord(activeData),
       aliases,
       sources,
       sourceAliases,

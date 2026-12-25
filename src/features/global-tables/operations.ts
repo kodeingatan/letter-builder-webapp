@@ -672,9 +672,10 @@ export interface OperationFieldPreviewResult {
 
 function previewPrimitiveForField(
   field: GlobalField,
-  raw: string | number | boolean | null | undefined,
+  raw: FieldValue | undefined,
 ): FieldValue {
   if (raw === null || raw === undefined) return null;
+  if (Array.isArray(raw)) return raw.join(", ") || null;
   if (typeof raw === "boolean") return raw;
   const text = String(raw);
   if (text === "") return null;
@@ -691,7 +692,7 @@ function previewPrimitiveForField(
 
 export function previewOperationFields(
   tableId: string,
-  rawData: Record<string, string | number | boolean | null>,
+  rawData: Record<string, FieldValue | undefined>,
 ): OperationFieldPreviewResult {
   const db = getDb();
   const tables = loadAllTables(db);

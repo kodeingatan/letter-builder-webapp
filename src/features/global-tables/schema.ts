@@ -10,6 +10,8 @@ export const FIELD_TYPES = [
   "email",
   "rich_text",
   "operation",
+  "relation",
+  "relation_multiple",
 ] as const;
 
 export const operationRelationSchema = z.object({
@@ -24,9 +26,16 @@ export const operationRelationSchema = z.object({
   targetField: z.string().trim().min(1, "Field tabel target wajib dipilih."),
 });
 
+export const relationFieldConfigSchema = z.object({
+  targetTableId: z.string().trim().min(1, "Tabel relasi wajib dipilih."),
+  valueField: z.string().trim().min(1, "Kolom nilai relasi wajib dipilih."),
+  displayField: z.string().trim().min(1, "Kolom tampilan relasi wajib dipilih."),
+});
+
 export const operationConfigSchema = z.object({
   code: z.string().max(4000, "Kode operasi maksimal 4000 karakter.").default(""),
   relations: z.array(operationRelationSchema).max(20).default([]),
+  relation: relationFieldConfigSchema.optional(),
 });
 
 export const tableInputSchema = z.object({
@@ -53,8 +62,20 @@ export const fieldUpdateSchema = fieldInputSchema.partial().extend({
   position: z.number().int().min(0).max(200).optional(),
 });
 
+export const fieldReorderSchema = z.object({
+  fieldIds: z.array(z.string().trim().min(1)).min(1, "Urutan field wajib diisi.").max(500),
+});
+
+export const recordValueSchema = z.union([
+  z.string(),
+  z.number(),
+  z.boolean(),
+  z.null(),
+  z.array(z.string().trim().min(1)).max(500),
+]);
+
 export const recordInputSchema = z.object({
-  data: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
+  data: z.record(z.string(), recordValueSchema),
 });
 
 export const bulkRecordActionSchema = z.object({
@@ -63,5 +84,5 @@ export const bulkRecordActionSchema = z.object({
 });
 
 export const operationPreviewSchema = z.object({
-  data: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
+  data: z.record(z.string(), recordValueSchema),
 });
