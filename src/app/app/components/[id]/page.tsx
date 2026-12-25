@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
 import { getComponent, listComponents } from "@/features/components/server";
 import { listRecordsForTable, tablesWithFields } from "@/features/global-tables/server";
+import { createTableRenderResolver } from "@/features/global-tables/relations";
 import { formatPrimitive } from "@/lib/documents/engine";
 import { listAllLetterFields } from "@/features/administrasi/fields";
 import { ComponentWorkspace } from "@/features/components/component-workspace";
@@ -30,16 +31,22 @@ export default async function ComponentEditorPage({
 
   const summary = listComponents().find((item) => item.id === component.id);
   const tables = tablesWithFields();
-  const dataTables = tables.map((table) => ({
-    ...table,
-    records: listRecordsForTable(table.id).map((record) => {
-      const row: Record<string, string> = {};
-      for (const field of table.fields) {
-        row[field.name] = formatPrimitive(record.data[field.name]);
-      }
-      return row;
-    }),
-  }));
+  const dataTables = tables.map((table) => {
+    // Resolve relation fields to their display labels so the editor shows the
+    // related data, not the stored relation id.
+    const resolveRecord = createTableRenderResolver(table.id);
+    return {
+      ...table,
+      records: listRecordsForTable(table.id).map((record) => {
+        const values = resolveRecord ? resolveRecord(record.data) : record.data;
+        const row: Record<string, string> = {};
+        for (const field of table.fields) {
+          row[field.name] = formatPrimitive(values[field.name]);
+        }
+        return row;
+      }),
+    };
+  });
 
   return (
     <ComponentWorkspace

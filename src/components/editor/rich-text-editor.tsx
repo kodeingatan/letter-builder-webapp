@@ -18,7 +18,7 @@ import { TextStyle } from "@tiptap/extension-text-style";
 import { Color } from "@tiptap/extension-color";
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
 import { Image as TiptapImage } from "@tiptap/extension-image";
-import { mergeAttributes, Node as TiptapNode, type Editor } from "@tiptap/core";
+import { mergeAttributes, Node as TiptapNode } from "@tiptap/core";
 import {
   AlignCenter,
   AlignJustify,
@@ -67,7 +67,20 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "@/components/ui/dialog";
-import { DrawerEmpty, RightDrawer } from "@/components/ui/drawer";
+import {
+  clampRow,
+  collectTableConnections,
+  createVariableStore,
+  GlobalDataContextMenu,
+  GlobalDataDrawer,
+  GlobalDataPopover,
+  useDismissOnOutside,
+  useVariableRows,
+  VariableRef,
+  type TableConnection,
+  type VariableActivatePayload,
+  type VariableStore,
+} from "./global-data";
 import type { EditorDataTable } from "./types";
 
 interface RichTextEditorProps {
@@ -438,246 +451,6 @@ const ComponentPlaceholder = TiptapNode.create<ComponentPlaceholderOptions>({
   },
 });
 
-interface ResolvedVariable {
-  path: string;
-  tableId: string;
-  tableName: string;
-  field: string;
-  fieldLabel: string;
-  text: string;
-  rowIndex: number;
-  rowCount: number;
-}
-
-/** Shared state for inserted global table variables: tables, active row, listeners. */
-interface VariableStore {
-  tables: Map<string, EditorDataTable>;
-  rows: Record<string, number>;
-  listeners: Set<() => void>;
-  subscribe: (listener: () => void) => () => void;
-  notify: () => void;
-  findBySlug: (slug: string) => EditorDataTable | undefined;
-  tableIdForPath: (path: string) => string;
-  resolve: (path: string) => ResolvedVariable;
-}
-
-function clampRow(value: number, count: number): number {
-  if (count <= 0) return 0;
-  return Math.max(0, Math.min(count - 1, value));
-}
-
-function createVariableStore(): VariableStore {
-  const store: VariableStore = {
-    tables: new Map(),
-    rows: {},
-    listeners: new Set(),
-    subscribe(listener) {
-      store.listeners.add(listener);
-      return () => {
-        store.listeners.delete(listener);
-      };
-    },
-    notify() {
-      store.listeners.forEach((listener) => listener());
-    },
-    findBySlug(slug) {
-      for (const table of store.tables.values()) {
-        if (table.slug === slug) return table;
-      }
-      return undefined;
-    },
-    tableIdForPath(path) {
-      const segments = path.split(".");
-      if (segments.length < 2) return "";
-      return store.findBySlug(segments[0])?.id ?? "";
-    },
-    resolve(path) {
-      const segments = path.split(".");
-      const table = segments.length >= 2 ? store.findBySlug(segments[0]) : undefined;
-      const field = segments.length >= 2 ? segments.slice(1).join(".") : path;
-      if (!table) {
-        return {
-          path,
-          tableId: "",
-          tableName: "",
-          field,
-          fieldLabel: field,
-          text: `{{${path}}}`,
-          rowIndex: 0,
-          rowCount: 0,
-        };
-      }
-      const meta = table.fields.find((item) => item.name === field);
-      const rowCount = table.records.length;
-      const rowIndex = clampRow(store.rows[table.id] ?? 0, rowCount);
-      const raw = rowCount > 0 ? table.records[rowIndex]?.[field] : undefined;
-      const text = raw != null && raw !== "" ? String(raw) : "—";
-      return {
-        path,
-        tableId: table.id,
-        tableName: table.name,
-        field,
-        fieldLabel: meta?.label ?? field,
-        text,
-        rowIndex,
-        rowCount,
-      };
-    },
-  };
-  return store;
-}
-
-interface TableConnection {
-  tableId: string;
-  fieldPaths: string[];
-}
-
-function collectTableConnections(editor: Editor | null, store: VariableStore): TableConnection[] {
-  if (!editor) return [];
-  const map = new Map<string, TableConnection>();
-  editor.state.doc.descendants((node) => {
-    if (node.type.name !== "variableRef") return;
-    const path = String(node.attrs.path ?? "");
-    const tableId = store.tableIdForPath(path);
-    if (!tableId) return;
-    const entry = map.get(tableId) ?? { tableId, fieldPaths: [] };
-    if (!entry.fieldPaths.includes(path)) entry.fieldPaths.push(path);
-    map.set(tableId, entry);
-  });
-  return Array.from(map.values());
-}
-
-interface VariableActivatePayload {
-  tableId: string;
-  path: string;
-  from: number;
-}
-
-interface VariableNodeOptions {
-  store: VariableStore;
-  requestActivate: (payload: VariableActivatePayload) => void;
-  requestHover: (tableId: string) => void;
-  requestLeave: () => void;
-}
-
-/**
- * Inline variable token for global table data. Saved HTML keeps the
- * `{{path}}` text, so the render engine resolves it per record.
- */
-const VariableRef = TiptapNode.create<VariableNodeOptions>({
-  name: "variableRef",
-  inline: true,
-  group: "inline",
-  atom: true,
-  selectable: true,
-  addOptions() {
-    return {
-      store: createVariableStore(),
-      requestActivate: () => {},
-      requestHover: () => {},
-      requestLeave: () => {},
-    };
-  },
-  addAttributes() {
-    return {
-      path: {
-        default: "",
-        parseHTML: (element) =>
-          element.getAttribute("data-rte-variable") ?? element.getAttribute("data-path") ?? "",
-        renderHTML: (attributes) => ({ "data-rte-variable": attributes.path }),
-      },
-    };
-  },
-  parseHTML() {
-    return [{ tag: "span[data-rte-variable]" }];
-  },
-  renderHTML({ node }) {
-    const path = String(node.attrs.path ?? "");
-    return [
-      "span",
-      {
-        class: "rte-variable",
-        "data-rte-variable": path,
-        "data-path": path,
-      },
-      `{{${path}}}`,
-    ];
-  },
-  addNodeView() {
-    const store = this.options.store;
-    const requestActivate = this.options.requestActivate;
-    const requestHover = this.options.requestHover;
-    const requestLeave = this.options.requestLeave;
-    return ({ node, getPos }) => {
-      const dom = document.createElement("span");
-      dom.className = "rte-variable-view";
-      dom.setAttribute("contenteditable", "false");
-      let currentNode = node;
-      let currentTableId = "";
-
-      const render = (current: typeof node) => {
-        currentNode = current;
-        const path = String(current.attrs.path ?? "");
-        const info = store.resolve(path);
-        currentTableId = info.tableId;
-        dom.setAttribute("data-path", path);
-        dom.setAttribute("data-table-id", info.tableId);
-        dom.setAttribute(
-          "data-label",
-          info.tableName ? `${info.tableName} · ${info.fieldLabel}` : path,
-        );
-        dom.setAttribute(
-          "title",
-          info.tableName
-            ? `${info.tableName} · ${info.fieldLabel}${info.rowCount ? ` (baris ${info.rowIndex + 1}/${info.rowCount})` : ""}`
-            : path,
-        );
-        dom.textContent = info.text;
-      };
-
-      const unsubscribe = store.subscribe(() => render(currentNode));
-      render(node);
-
-      const onMouseDown = (event: MouseEvent) => event.preventDefault();
-      const onClick = (event: MouseEvent) => {
-        event.preventDefault();
-        event.stopPropagation();
-        const pos = getPos();
-        if (typeof pos !== "number") return;
-        requestActivate({
-          tableId: currentTableId,
-          path: String(currentNode.attrs.path ?? ""),
-          from: pos,
-        });
-      };
-      const onMouseEnter = () => {
-        if (currentTableId) requestHover(currentTableId);
-      };
-      const onMouseLeave = () => requestLeave();
-      dom.addEventListener("mousedown", onMouseDown);
-      dom.addEventListener("click", onClick);
-      dom.addEventListener("mouseenter", onMouseEnter);
-      dom.addEventListener("mouseleave", onMouseLeave);
-
-      return {
-        dom,
-        update: (updated) => {
-          if (updated.type.name !== "variableRef") return false;
-          render(updated);
-          return true;
-        },
-        destroy: () => {
-          unsubscribe();
-          dom.removeEventListener("mousedown", onMouseDown);
-          dom.removeEventListener("click", onClick);
-          dom.removeEventListener("mouseenter", onMouseEnter);
-          dom.removeEventListener("mouseleave", onMouseLeave);
-        },
-      };
-    };
-  },
-});
-
 /**
  * Rich text editor built on Tiptap. Stores HTML content and keeps it in sync
  * with the `value` prop, so it can be used both for new records and editing.
@@ -709,14 +482,9 @@ export function RichTextEditor({
   const [focusedTableId, setFocusedTableId] = useState<string | null>(null);
   const [variableDrawerOpen, setVariableDrawerOpen] = useState(false);
   const [drawerView, setDrawerView] = useState<"connections" | "all">("connections");
-  const [rowByTable, setRowByTable] = useState<Record<string, number>>({});
   const [connections, setConnections] = useState<TableConnection[]>([]);
   const [dataMenuTableId, setDataMenuTableId] = useState<string | null>(null);
-  const [contextMenu, setContextMenu] = useState<{
-    left: number;
-    top: number;
-    tableId: string | null;
-  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ left: number; top: number } | null>(null);
   const [contextTableId, setContextTableId] = useState<string | null>(null);
   const enableEditRef = useRef<(payload: EnableEditPayload) => void>(() => {});
   enableEditRef.current = (payload) => setEnableEditTarget(payload);
@@ -736,9 +504,8 @@ export function RichTextEditor({
   const variableStoreRef = useRef<VariableStore | null>(null);
   if (!variableStoreRef.current) variableStoreRef.current = createVariableStore();
   const variableStore = variableStoreRef.current;
-  variableStore.tables.clear();
-  for (const table of dataTables ?? []) variableStore.tables.set(table.id, table);
-  variableStore.rows = rowByTable;
+  variableStore.setTables(dataTables ?? []);
+  const rows = useVariableRows(variableStore);
   componentPreviewsRef.current.clear();
   for (const component of components ?? []) {
     componentPreviewsRef.current.set(component.id, {
@@ -959,53 +726,10 @@ export function RichTextEditor({
   }, [state?.imageWidth, state?.imageHeight, inImage]);
 
   // Close tool popovers on outside click, Escape, scroll or resize.
-  useEffect(() => {
-    if (!openMenu) return;
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (toolbarRef.current?.contains(target)) return;
-      if (popoverRef.current?.contains(target)) return;
-      setOpenMenu(null);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpenMenu(null);
-    };
-    const onScrollOrResize = () => setOpenMenu(null);
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    document.addEventListener("scroll", onScrollOrResize, true);
-    window.addEventListener("resize", onScrollOrResize);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-      document.removeEventListener("scroll", onScrollOrResize, true);
-      window.removeEventListener("resize", onScrollOrResize);
-    };
-  }, [openMenu]);
+  useDismissOnOutside(Boolean(openMenu), () => setOpenMenu(null), [toolbarRef, popoverRef]);
 
   // Close the right-click menu on outside click, Escape, scroll or resize.
-  useEffect(() => {
-    if (!contextMenu) return;
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (contextMenuRef.current?.contains(target)) return;
-      setContextMenu(null);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setContextMenu(null);
-    };
-    const onScrollOrResize = () => setContextMenu(null);
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    document.addEventListener("scroll", onScrollOrResize, true);
-    window.addEventListener("resize", onScrollOrResize);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-      document.removeEventListener("scroll", onScrollOrResize, true);
-      window.removeEventListener("resize", onScrollOrResize);
-    };
-  }, [contextMenu]);
+  useDismissOnOutside(Boolean(contextMenu), () => setContextMenu(null), [contextMenuRef]);
 
   const setLink = () => {
     if (!editor) return;
@@ -1173,25 +897,10 @@ export function RichTextEditor({
     setContextMenu(null);
   };
 
-  const setRowForTable = (tableId: string, next: number) => {
-    const table = variableStore.tables.get(tableId);
-    const count = table?.records.length ?? 0;
-    if (!table || count <= 0) return;
-    const current = clampRow(rowByTable[tableId] ?? 0, count);
-    const target = clampRow(next, count);
-    if (target === current && rowByTable[tableId] !== undefined) return;
-    const nextMap = { ...rowByTable, [tableId]: target };
-    variableStore.rows = nextMap;
-    setRowByTable(nextMap);
-    variableStore.notify();
-  };
-
   const shiftRow = (tableId: string, delta: number) => {
-    const table = variableStore.tables.get(tableId);
-    const count = table?.records.length ?? 0;
-    if (!table || count <= 0) return;
-    const current = clampRow(rowByTable[tableId] ?? 0, count);
-    setRowForTable(tableId, current + delta);
+    const count = variableStore.tables.get(tableId)?.records.length ?? 0;
+    if (count <= 0) return;
+    variableStore.setRow(tableId, clampRow(rows[tableId] ?? 0, count) + delta);
   };
 
   const toggleDataMenu = () => {
@@ -1225,7 +934,6 @@ export function RichTextEditor({
     setContextMenu({
       left: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
       top: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)),
-      tableId: null,
     });
   };
 
@@ -1283,110 +991,8 @@ export function RichTextEditor({
     null;
   const activeTable = activeTableId ? tableById.get(activeTableId) ?? null : null;
   const activeRowCount = activeTable?.records.length ?? 0;
-  const activeRowIndex = activeTable ? clampRow(rowByTable[activeTable.id] ?? 0, activeRowCount) : 0;
-
-  const renderTableCard = (
-    table: EditorDataTable,
-    usedPaths?: string[],
-    showFields = false,
-  ) => {
-    const count = table.records.length;
-    const index = clampRow(rowByTable[table.id] ?? 0, count);
-    const row = count > 0 ? table.records[index] ?? {} : {};
-    const focused = activeTableId === table.id;
-    return (
-      <div
-        key={table.id}
-        className={cn(
-          "mx-3.5 my-2 rounded-[6px] border p-2.5",
-          focused ? "border-brand/50 bg-brand-soft/50" : "border-line bg-canvas",
-        )}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => setFocusedTableId(table.id)}
-            className="truncate text-left text-[12.5px] font-semibold text-ink"
-          >
-            {table.name}
-          </button>
-          <span className="shrink-0 text-[10.5px] text-faint">
-            {count > 0 ? `Baris ${index + 1} / ${count}` : "Belum ada baris"}
-          </span>
-        </div>
-
-        <div className="mt-2 flex items-center gap-1">
-          <button
-            type="button"
-            aria-label={`Baris sebelumnya ${table.name}`}
-            title="Baris sebelumnya"
-            disabled={count <= 0 || index <= 0}
-            onClick={() => shiftRow(table.id, -1)}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] border border-line text-muted transition-colors hover:bg-warm hover:text-ink disabled:pointer-events-none disabled:opacity-35"
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-          </button>
-          <input
-            type="range"
-            aria-label={`Geser baris ${table.name}`}
-            title="Geser baris"
-            min={0}
-            max={Math.max(0, count - 1)}
-            step={1}
-            value={index}
-            disabled={count <= 0}
-            onChange={(event) => setRowForTable(table.id, Number(event.target.value))}
-            className="h-7 min-w-0 flex-1 accent-[#0075de] disabled:opacity-40"
-          />
-          <button
-            type="button"
-            aria-label={`Baris berikutnya ${table.name}`}
-            title="Baris berikutnya"
-            disabled={count <= 0 || index >= count - 1}
-            onClick={() => shiftRow(table.id, 1)}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] border border-line text-muted transition-colors hover:bg-warm hover:text-ink disabled:pointer-events-none disabled:opacity-35"
-          >
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
-        </div>
-
-        {usedPaths && usedPaths.length > 0 ? (
-          <div className="mt-2 flex flex-wrap gap-1">
-            {usedPaths.map((path) => {
-              const info = variableStore.resolve(path);
-              return (
-                <span
-                  key={path}
-                  className="inline-flex max-w-full items-center gap-1 rounded-[4px] border border-line bg-warm/70 px-1.5 py-0.5 text-[10.5px] text-muted"
-                >
-                  <span className="font-medium text-ink">{info.fieldLabel}</span>
-                  <span className="max-w-[7rem] truncate">{info.text}</span>
-                </span>
-              );
-            })}
-          </div>
-        ) : null}
-
-        {showFields && table.fields.length > 0 ? (
-          <div className="mt-2 flex flex-wrap gap-1">
-            {table.fields.map((field) => (
-              <button
-                key={field.name}
-                type="button"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => insertVariable(table, field)}
-                title={row[field.name] || field.label}
-                className="max-w-full rounded-[4px] border border-line bg-canvas px-1.5 py-0.5 text-left text-[10.5px] text-muted transition-colors hover:border-brand/40 hover:bg-brand-soft hover:text-brand"
-              >
-                <span className="font-medium">{field.label}</span>
-                <span className="ml-1 text-faint">{row[field.name] || "—"}</span>
-              </button>
-            ))}
-          </div>
-        ) : null}
-      </div>
-    );
-  };
+  const activeRowIndex = activeTable ? clampRow(rows[activeTable.id] ?? 0, activeRowCount) : 0;
+  const dataMenuTable = (dataTables ?? []).find((item) => item.id === dataMenuTableId) ?? activeTable;
 
   return (
     <div
@@ -1957,95 +1563,14 @@ export function RichTextEditor({
                           style={popoverStyle}
                           className="animate-fade fixed w-[18rem] rounded-[6px] border border-line bg-canvas p-2.5 shadow-float"
                         >
-                          <p className="mb-1.5 text-[11px] font-medium text-ink">
-                            Sisipkan data global table
-                          </p>
-                          {dataTables.length === 0 ? (
-                            <p className="text-[11px] text-muted">Belum ada global table.</p>
-                          ) : (
-                            (() => {
-                              const table =
-                                dataTables.find((item) => item.id === dataMenuTableId) ??
-                                dataTables.find((item) => item.id === activeTableId) ??
-                                dataTables[0];
-                              if (!table) return null;
-                              const count = table.records.length;
-                              const index = clampRow(rowByTable[table.id] ?? 0, count);
-                              const row = count > 0 ? table.records[index] ?? {} : {};
-                              return (
-                                <>
-                                  <select
-                                    aria-label="Pilih tabel data"
-                                    value={table.id}
-                                    onChange={(event) => setDataMenuTableId(event.target.value)}
-                                    className="h-7 w-full rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand"
-                                  >
-                                    {dataTables.map((item) => (
-                                      <option key={item.id} value={item.id}>
-                                        {item.name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <div className="mt-2 flex items-center justify-between gap-2 text-[10.5px] text-faint">
-                                    <span>
-                                      {count > 0
-                                        ? `Baris ${index + 1} / ${count}`
-                                        : "Belum ada baris"}
-                                    </span>
-                                    <div className="flex items-center gap-1">
-                                      <button
-                                        type="button"
-                                        aria-label="Baris sebelumnya"
-                                        title="Baris sebelumnya"
-                                        disabled={count <= 0 || index <= 0}
-                                        onMouseDown={(event) => event.preventDefault()}
-                                        onClick={() => shiftRow(table.id, -1)}
-                                        className="flex h-6 w-6 items-center justify-center rounded-[4px] border border-line text-muted transition-colors hover:bg-warm hover:text-ink disabled:pointer-events-none disabled:opacity-35"
-                                      >
-                                        <ChevronLeft className="h-3 w-3" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        aria-label="Baris berikutnya"
-                                        title="Baris berikutnya"
-                                        disabled={count <= 0 || index >= count - 1}
-                                        onMouseDown={(event) => event.preventDefault()}
-                                        onClick={() => shiftRow(table.id, 1)}
-                                        className="flex h-6 w-6 items-center justify-center rounded-[4px] border border-line text-muted transition-colors hover:bg-warm hover:text-ink disabled:pointer-events-none disabled:opacity-35"
-                                      >
-                                        <ChevronRight className="h-3 w-3" />
-                                      </button>
-                                    </div>
-                                  </div>
-                                  {table.fields.length === 0 ? (
-                                    <p className="mt-2 text-[11px] text-muted">
-                                      Tabel ini belum punya field.
-                                    </p>
-                                  ) : (
-                                    <div className="mt-2 flex max-h-56 flex-wrap gap-1 overflow-y-auto">
-                                      {table.fields.map((field) => (
-                                        <button
-                                          key={field.name}
-                                          type="button"
-                                          onMouseDown={(event) => event.preventDefault()}
-                                          onClick={() => insertVariable(table, field)}
-                                          title={row[field.name] || field.label}
-                                          className="max-w-full rounded-[5px] border border-line bg-canvas px-2 py-1 text-left text-[11px] text-ink transition-colors hover:border-brand/40 hover:bg-brand-soft"
-                                        >
-                                          <span className="block max-w-[9rem] truncate font-medium">
-                                            {field.label}
-                                          </span>
-                                          <span className="block max-w-[9rem] truncate text-[10px] text-faint">
-                                            {row[field.name] || "—"}
-                                          </span>
-                                        </button>
-                                      ))}
-                                    </div>
-                                  )}
-                                </>
-                              );
-                            })()
-                          )}
+                          <GlobalDataPopover
+                            table={dataMenuTable}
+                            tables={dataTables}
+                            onPickTable={setDataMenuTableId}
+                            rows={rows}
+                            onShiftRow={shiftRow}
+                            onInsertField={insertVariable}
+                          />
                         </div>,
                         document.body,
                       )
@@ -2593,180 +2118,37 @@ export function RichTextEditor({
         onClose={() => setEnableEditTarget(null)}
       />
 
-      <RightDrawer
+      <GlobalDataDrawer
         open={variableDrawerOpen}
         onClose={() => setVariableDrawerOpen(false)}
-        title="Data Global Table"
-        subtitle="Koneksi tabel dan perpindahan baris"
-        actions={
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setDrawerView("connections")}
-              className={cn(
-                "h-7 flex-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors",
-                drawerView === "connections"
-                  ? "bg-brand text-white"
-                  : "bg-warm text-muted hover:text-ink",
-              )}
-            >
-              Koneksi component
-            </button>
-            <button
-              type="button"
-              onClick={() => setDrawerView("all")}
-              className={cn(
-                "h-7 flex-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors",
-                drawerView === "all"
-                  ? "bg-brand text-white"
-                  : "bg-warm text-muted hover:text-ink",
-              )}
-            >
-              Semua tabel
-            </button>
-          </div>
-        }
-        footer={
-          activeTable ? (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={activeRowCount <= 0 || activeRowIndex <= 0}
-                onClick={() => shiftRow(activeTable.id, -1)}
-                className="h-7 rounded-[4px] border border-line bg-canvas px-2 text-[11px] font-medium text-muted transition-colors hover:bg-warm hover:text-ink disabled:pointer-events-none disabled:opacity-35"
-              >
-                Mundur
-              </button>
-              <span className="min-w-0 flex-1 truncate text-center text-[11px] text-muted">
-                {activeTable.name} · Baris {activeRowCount > 0 ? activeRowIndex + 1 : 0} /{" "}
-                {activeRowCount}
-              </span>
-              <button
-                type="button"
-                disabled={activeRowCount <= 0 || activeRowIndex >= activeRowCount - 1}
-                onClick={() => shiftRow(activeTable.id, 1)}
-                className="h-7 rounded-[4px] border border-line bg-canvas px-2 text-[11px] font-medium text-muted transition-colors hover:bg-warm hover:text-ink disabled:pointer-events-none disabled:opacity-35"
-              >
-                Maju
-              </button>
-            </div>
-          ) : null
-        }
-      >
-        {drawerView === "connections" ? (
-          connections.length === 0 ? (
-            <DrawerEmpty>
-              Belum ada data global yang disisipkan. Pilih tabel di tab Variabel atau klik kanan di
-              konten untuk menyisipkan data.
-            </DrawerEmpty>
-          ) : (
-            <div className="py-1">
-              <p className="px-3.5 pt-1 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                Koneksi tabel di component
-              </p>
-              {connections.map((connection) => {
-                const table = tableById.get(connection.tableId);
-                if (!table) return null;
-                return renderTableCard(table, connection.fieldPaths);
-              })}
-            </div>
-          )
-        ) : (dataTables ?? []).length === 0 ? (
-          <DrawerEmpty>Belum ada global table.</DrawerEmpty>
-        ) : (
-          <div className="py-1">
-            <p className="px-3.5 pt-1 text-[10px] font-semibold uppercase tracking-wide text-faint">
-              Semua tabel global
-            </p>
-            {(dataTables ?? []).map((table) => renderTableCard(table, undefined, true))}
-          </div>
-        )}
-      </RightDrawer>
+        view={drawerView}
+        onViewChange={setDrawerView}
+        connections={connections}
+        tables={dataTables ?? []}
+        store={variableStore}
+        activeTable={activeTable}
+        activeTableId={activeTableId}
+        onFocusTable={setFocusedTableId}
+        rows={rows}
+        onShiftRow={shiftRow}
+        onSetRow={(tableId, next) => variableStore.setRow(tableId, next)}
+        onInsertField={insertVariable}
+      />
 
-      {contextMenu && typeof document !== "undefined"
-        ? createPortal(
-            <div
-              ref={contextMenuRef}
-              style={{
-                top: contextMenu.top,
-                left: contextMenu.left,
-                zIndex: POPOVER_Z_INDEX + 1,
-              }}
-              className="animate-fade fixed max-h-[70vh] w-[17rem] overflow-y-auto rounded-[6px] border border-line bg-canvas p-2 shadow-float"
-            >
-              <p className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                Sisipkan data global
-              </p>
-              {(dataTables ?? []).length === 0 ? (
-                <p className="px-1 py-1 text-[11px] text-muted">Belum ada global table.</p>
-              ) : (
-                (dataTables ?? []).map((table) => {
-                  const expanded = contextTableId === table.id;
-                  return (
-                    <div key={table.id}>
-                      <button
-                        type="button"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => setContextTableId(expanded ? null : table.id)}
-                        className="flex w-full items-center justify-between gap-2 rounded-[4px] px-1.5 py-1 text-left text-[12px] text-ink transition-colors hover:bg-warm"
-                      >
-                        <span className="truncate">{table.name}</span>
-                        <span className="shrink-0 text-[10px] text-faint">
-                          {table.records.length} baris {expanded ? "▴" : "▾"}
-                        </span>
-                      </button>
-                      {expanded ? (
-                        <div className="mb-1 ml-1 flex flex-wrap gap-1 border-l border-line py-1 pl-2 pr-1">
-                          {table.fields.length === 0 ? (
-                            <span className="text-[10.5px] text-faint">Tabel tanpa field.</span>
-                          ) : (
-                            table.fields.map((field) => (
-                              <button
-                                key={field.name}
-                                type="button"
-                                onMouseDown={(event) => event.preventDefault()}
-                                onClick={() => insertVariable(table, field)}
-                                className="rounded-[4px] border border-line bg-canvas px-1.5 py-0.5 text-[10.5px] text-muted transition-colors hover:border-brand/40 hover:bg-brand-soft hover:text-brand"
-                              >
-                                {field.label}
-                              </button>
-                            ))
-                          )}
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })
-              )}
-
-              {components && components.length > 0 ? (
-                <>
-                  <div className="my-1.5 h-px bg-line" />
-                  <p className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                    Sisipkan component
-                  </p>
-                  {components.map((component) => (
-                    <button
-                      key={component.id}
-                      type="button"
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => insertComponent(component)}
-                      className="flex w-full items-center justify-between gap-2 rounded-[4px] px-1.5 py-1 text-left text-[12px] text-ink transition-colors hover:bg-warm"
-                    >
-                      <span className="truncate">{component.name}</span>
-                      {component.category ? (
-                        <span className="shrink-0 text-[10px] text-faint">
-                          {component.category}
-                        </span>
-                      ) : null}
-                    </button>
-                  ))}
-                </>
-              ) : null}
-            </div>,
-            document.body,
-          )
-        : null}
+      {contextMenu ? (
+        <GlobalDataContextMenu
+          top={contextMenu.top}
+          left={contextMenu.left}
+          menuRef={contextMenuRef}
+          tables={dataTables ?? []}
+          components={components}
+          expandedTableId={contextTableId}
+          onToggleTable={setContextTableId}
+          onInsertComponent={insertComponent}
+          rows={rows}
+          onInsertField={insertVariable}
+        />
+      ) : null}
     </div>
   );
 }
