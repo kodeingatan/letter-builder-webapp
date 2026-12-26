@@ -16,7 +16,7 @@ import { DrawerEmpty, DrawerItem, RightDrawer } from "@/components/ui/drawer";
 import { PageHeader, SearchInput } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { RichTextEditor } from "@/components/editor/rich-text-editor";
-import type { EditorDataTable } from "@/components/editor/types";
+import type { EditorConnection, EditorDataTable } from "@/components/editor/types";
 import { formatRelative } from "@/lib/utils";
 
 interface ComponentListItem {
@@ -92,6 +92,21 @@ export function ComponentWorkspace({
   const [category, setCategory] = useState(component.category);
   const [description, setDescription] = useState(component.description);
   const [tableId, setTableId] = useState<string | null>(component.tableId);
+  const [connections, setConnections] = useState<EditorConnection[]>(() => {
+    const saved = component.content.connections ?? [];
+    if (saved.length > 0) return saved;
+    if (component.tableId) {
+      const table = tables.find((item) => item.id === component.tableId);
+      return [
+        {
+          id: "conn_primary",
+          name: table?.name ?? "Sumber data",
+          tableId: component.tableId,
+        },
+      ];
+    }
+    return [];
+  });
   const componentNames = useMemo(
     () => Object.fromEntries(components.map((item) => [item.id, item.name])),
     [components],
@@ -144,7 +159,11 @@ export function ComponentWorkspace({
   const save = async () => {
     setSaving(true);
     try {
-      const content = { version: 1, blocks: htmlToBlocks(html) };
+      const content = {
+        version: 1,
+        blocks: htmlToBlocks(html),
+        ...(connections.length > 0 ? { connections } : {}),
+      };
       const response = await fetch(`/api/components/${component.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -239,6 +258,11 @@ export function ComponentWorkspace({
         className="min-h-0 flex-1"
         components={insertableComponents}
         dataTables={dataTables}
+        connections={connections}
+        onConnectionsChange={(next) => {
+          setConnections(next);
+          setDirty(true);
+        }}
         value={html}
         onChange={(next) => {
           setHtml(next);

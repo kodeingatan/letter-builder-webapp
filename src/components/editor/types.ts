@@ -10,10 +10,26 @@ export interface ComponentOption {
   category: string;
 }
 
+export interface RelationColumnOption {
+  name: string;
+  label: string;
+}
+
 export interface TableFieldOption {
   name: string;
   label: string;
   type: string;
+  /** Target table info for relation fields, so another column can be picked. */
+  relation?: {
+    targetTableName: string;
+    columns: RelationColumnOption[];
+  };
+}
+
+export interface EditorConnection {
+  id: string;
+  name: string;
+  tableId: string;
 }
 
 export interface TableOption {
@@ -30,6 +46,8 @@ export interface EditorDataTable {
   slug: string;
   fields: TableFieldOption[];
   records: Array<Record<string, string>>;
+  /** Per relation field and record index: related row values keyed by column. */
+  relationRows?: Record<string, Array<Record<string, string>>>;
 }
 
 export interface LetterFieldOption {

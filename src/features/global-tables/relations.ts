@@ -1,6 +1,7 @@
 import "server-only";
 import { ApiError } from "@/lib/http";
 import { getDb, parseJson } from "@database";
+import { formatPrimitive } from "@/lib/documents/engine";
 import {
   INTERNAL_RELATION_ID_FIELD,
   mapField,
@@ -330,38 +331,142 @@ export function findRelationTableReferences(targetTableId: string): Array<{
   return references;
 }
 
-type ResolvedPrimitive = string | number | boolean | null;
+export type ResolvedPrimitive = string | number | boolean | null;
+export interface ResolvedRelationValue {
+  __text: string;
+  [column: string]: ResolvedPrimitive;
+}
+export type ResolvedRecordValue = ResolvedPrimitive | ResolvedRelationValue;
 
-export function createTableRenderResolver(
-  tableId: string | null,
-): ((data: Record<string, FieldValue>) => Record<string, ResolvedPrimitive>) | null {
-  if (!tableId) return null;
-  const db = getDb();
-  const fields = db
+export interface RelationColumnInfo {
+  targetTableName: string;
+  columns: Array<{ name: string; label: string }>;
+}
+
+function loadTargetFields(tableId: string): GlobalField[] {
+  return getDb()
     .prepare("SELECT * FROM global_fields WHERE table_id = ? ORDER BY position, label")
     .all(tableId)
     .map((row) => mapField(row as Record<string, unknown>));
+}
 
-  const relationMaps = new Map<string, Map<string, string>>();
+/** Columns of a relation target table that can be shown, display column first. */
+function relationColumns(targetFields: GlobalField[], config: RelationFieldConfig): GlobalField[] {
+  const usable = targetFields.filter(
+    (field) =>
+      !isRelationType(field.type) && field.type !== "operation" && field.type !== "rich_text",
+  );
+  const preferred = [config.displayField, config.valueField].filter(
+    (name, index, list) =>
+      Boolean(name) &&
+      name !== INTERNAL_RELATION_ID_FIELD &&
+      list.indexOf(name) === index,
+  );
+  const ordered = [
+    ...preferred
+      .map((name) => usable.find((field) => field.name === name))
+      .filter((field): field is GlobalField => Boolean(field)),
+    ...usable.filter((field) => !preferred.includes(field.name)),
+  ];
+  return ordered.length > 0 ? ordered : targetFields;
+}
+
+export function buildEditorRelations(
+  tableId: string,
+  records: Array<{ data: Record<string, FieldValue> }>,
+): {
+  fields: Record<string, RelationColumnInfo>;
+  rows: Record<string, Array<Record<string, string>>>;
+} {
+  const db = getDb();
+  const fields: Record<string, RelationColumnInfo> = {};
+  const rows: Record<string, Array<Record<string, string>>> = {};
+
+  for (const field of loadTargetFields(tableId)) {
+    const config = getRelationConfig(field);
+    if (!config) continue;
+    const target = db
+      .prepare("SELECT name FROM global_tables WHERE id = ?")
+      .get(config.targetTableId) as { name: string } | undefined;
+    if (!target) continue;
+    const columns = relationColumns(loadTargetFields(config.targetTableId), config);
+    const byValue = new Map<string, Record<string, string>>();
+    for (const row of loadTargetRows(config.targetTableId)) {
+      const value = relationValueForRow(row, config.valueField);
+      if (value === null || byValue.has(value)) continue;
+      const values: Record<string, string> = {};
+      for (const column of columns) {
+        values[column.name] = formatPrimitive(row.data[column.name]);
+      }
+      byValue.set(value, values);
+    }
+    fields[field.name] = {
+      targetTableName: target.name,
+      columns: columns.map((column) => ({ name: column.name, label: column.label })),
+    };
+    rows[field.name] = records.map((record) => {
+      const raw = record.data[field.name];
+      const items = Array.isArray(raw)
+        ? raw.map((item) => String(item))
+        : raw === null || raw === undefined || raw === ""
+          ? []
+          : [String(raw)];
+      const values: Record<string, string> = {};
+      if (items.length === 0) return values;
+      for (const column of columns) {
+        values[column.name] = items
+          .map((item) => byValue.get(item)?.[column.name] ?? "")
+          .filter(Boolean)
+          .join(", ");
+      }
+      return values;
+    });
+  }
+
+  return { fields, rows };
+}
+
+export function createTableRenderResolver(
+  tableId: string | null,
+): ((data: Record<string, FieldValue>) => Record<string, ResolvedRecordValue>) | null {
+  if (!tableId) return null;
+  const fields = loadTargetFields(tableId);
+
+  const relationMaps = new Map<
+    string,
+    Map<string, { label: string; columns: Record<string, ResolvedPrimitive> }>
+  >();
   for (const field of fields) {
     const config = getRelationConfig(field);
     if (!config) continue;
-    const labels = new Map<string, string>();
+    const columns = relationColumns(
+      loadTargetFields(config.targetTableId),
+      config,
+    );
+    const entries = new Map<
+      string,
+      { label: string; columns: Record<string, ResolvedPrimitive> }
+    >();
     for (const row of loadTargetRows(config.targetTableId)) {
       const value = relationValueForRow(row, config.valueField);
-      if (value === null || labels.has(value)) continue;
-      labels.set(value, relationDisplayText(row, config));
+      if (value === null || entries.has(value)) continue;
+      const columnValues: Record<string, ResolvedPrimitive> = {};
+      for (const column of columns) {
+        const raw = row.data[column.name];
+        columnValues[column.name] = Array.isArray(raw) ? raw.join(", ") : (raw ?? null);
+      }
+      entries.set(value, { label: relationDisplayText(row, config), columns: columnValues });
     }
-    relationMaps.set(field.name, labels);
+    relationMaps.set(field.name, entries);
   }
 
   return (data) => {
-    const record: Record<string, ResolvedPrimitive> = {};
+    const record: Record<string, ResolvedRecordValue> = {};
     for (const [key, value] of Object.entries(data)) {
       if (Array.isArray(value)) record[key] = value.join(", ");
       else record[key] = value;
     }
-    for (const [fieldName, labels] of relationMaps) {
+    for (const [fieldName, entries] of relationMaps) {
       const value = data[fieldName];
       if (value === undefined) continue;
       const items = Array.isArray(value)
@@ -373,7 +478,27 @@ export function createTableRenderResolver(
         record[fieldName] = null;
         continue;
       }
-      record[fieldName] = items.map((item) => labels.get(item) ?? item).join(", ");
+      const resolved: ResolvedRelationValue = {
+        __text: items
+          .map((item) => entries.get(item)?.label ?? item)
+          .join(", "),
+      };
+      const columnNames = items.flatMap((item) =>
+        Object.keys(entries.get(item)?.columns ?? {}),
+      );
+      for (const column of new Set(columnNames)) {
+        const joined = items
+          .map((item) => {
+            const columnValue = entries.get(item)?.columns[column];
+            return columnValue === null || columnValue === undefined
+              ? ""
+              : String(columnValue);
+          })
+          .filter(Boolean)
+          .join(", ");
+        resolved[column] = joined || null;
+      }
+      record[fieldName] = resolved;
     }
     return record;
   };
@@ -382,10 +507,10 @@ export function createTableRenderResolver(
 export function resolveRelationDataForRender(
   tableId: string | null,
   data: Record<string, FieldValue>,
-): Record<string, ResolvedPrimitive> {
+): Record<string, ResolvedRecordValue> {
   const resolver = createTableRenderResolver(tableId);
   if (resolver) return resolver(data);
-  const record: Record<string, ResolvedPrimitive> = {};
+  const record: Record<string, ResolvedRecordValue> = {};
   for (const [key, value] of Object.entries(data)) {
     record[key] = Array.isArray(value) ? value.join(", ") : value;
   }

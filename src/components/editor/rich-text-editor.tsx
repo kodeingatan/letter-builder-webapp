@@ -69,15 +69,19 @@ import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import {
   clampRow,
-  collectTableConnections,
+  collectConnectionUsage,
+  createConnectionId,
   createVariableStore,
+  defaultConnectionName,
   GlobalDataContextMenu,
   GlobalDataDrawer,
   GlobalDataPopover,
+  legacyConnection,
   useDismissOnOutside,
   useVariableRows,
   VariableRef,
-  type TableConnection,
+  type ConnectionEntry,
+  type EditorConnection,
   type VariableActivatePayload,
   type VariableStore,
 } from "./global-data";
@@ -102,6 +106,9 @@ interface RichTextEditorProps {
   }>;
   /** Global tables with rows, used to insert and preview data variables. */
   dataTables?: EditorDataTable[];
+  /** Named table connections saved with the component. */
+  connections?: EditorConnection[];
+  onConnectionsChange?: (connections: EditorConnection[]) => void;
 }
 
 const HIGHLIGHT_COLOR = "#fef08a";
@@ -466,6 +473,8 @@ export function RichTextEditor({
   variant = "compact",
   components,
   dataTables,
+  connections,
+  onConnectionsChange,
 }: RichTextEditorProps) {
   const [tab, setTab] = useState<ToolbarTab>("home");
   const [openMenu, setOpenMenu] = useState<ToolbarMenu | null>(null);
@@ -480,16 +489,19 @@ export function RichTextEditor({
   const [enableEditTarget, setEnableEditTarget] = useState<EnableEditPayload | null>(null);
   const [variableTabOpen, setVariableTabOpen] = useState(false);
   const [focusedTableId, setFocusedTableId] = useState<string | null>(null);
+  const [focusedConnectionId, setFocusedConnectionId] = useState<string | null>(null);
   const [variableDrawerOpen, setVariableDrawerOpen] = useState(false);
   const [drawerView, setDrawerView] = useState<"connections" | "all">("connections");
-  const [connections, setConnections] = useState<TableConnection[]>([]);
-  const [dataMenuTableId, setDataMenuTableId] = useState<string | null>(null);
+  const [connectionEntries, setConnectionEntries] = useState<ConnectionEntry[]>([]);
+  const [localConnections, setLocalConnections] = useState<EditorConnection[]>([]);
   const [contextMenu, setContextMenu] = useState<{ left: number; top: number } | null>(null);
   const [contextTableId, setContextTableId] = useState<string | null>(null);
   const enableEditRef = useRef<(payload: EnableEditPayload) => void>(() => {});
   enableEditRef.current = (payload) => setEnableEditTarget(payload);
   const activateVariableRef = useRef<(payload: VariableActivatePayload) => void>(() => {});
-  const hoverVariableRef = useRef<(tableId: string) => void>(() => {});
+  const hoverVariableRef = useRef<(
+    payload: { tableId: string; connectionId: string },
+  ) => void>(() => {});
   const leaveVariableRef = useRef<() => void>(() => {});
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const readyRef = useRef(false);
@@ -504,7 +516,14 @@ export function RichTextEditor({
   const variableStoreRef = useRef<VariableStore | null>(null);
   if (!variableStoreRef.current) variableStoreRef.current = createVariableStore();
   const variableStore = variableStoreRef.current;
+  const connectionList = connections ?? localConnections;
+  const updateConnections = (next: EditorConnection[]) => {
+    variableStore.setConnections(next);
+    setLocalConnections(next);
+    onConnectionsChange?.(next);
+  };
   variableStore.setTables(dataTables ?? []);
+  variableStore.setConnections(connectionList);
   const rows = useVariableRows(variableStore);
   componentPreviewsRef.current.clear();
   for (const component of components ?? []) {
@@ -545,7 +564,8 @@ export function RichTextEditor({
       VariableRef.configure({
         store: variableStore,
         requestActivate: (payload: VariableActivatePayload) => activateVariableRef.current(payload),
-        requestHover: (tableId: string) => hoverVariableRef.current(tableId),
+        requestHover: (payload: { tableId: string; connectionId: string }) =>
+          hoverVariableRef.current(payload),
         requestLeave: () => leaveVariableRef.current(),
       }),
       Placeholder.configure({ placeholder: placeholder ?? "Tulis konten..." }),
@@ -566,7 +586,7 @@ export function RichTextEditor({
       // so opening a record is not marked as changed.
       if (!readyRef.current) return;
       onChange(current.isEmpty ? "" : current.getHTML());
-      setConnections(collectTableConnections(current, variableStore));
+      setConnectionEntries(collectConnectionUsage(current, variableStore));
     },
   });
 
@@ -649,6 +669,7 @@ export function RichTextEditor({
     setVariableTabOpen(true);
     setTab("variable");
     if (payload.tableId) setFocusedTableId(payload.tableId);
+    if (payload.connectionId) setFocusedConnectionId(payload.connectionId);
     setVariableDrawerOpen(true);
     setDrawerView("connections");
     setOpenMenu(null);
@@ -661,9 +682,10 @@ export function RichTextEditor({
       // ignore selection failures
     }
   };
-  hoverVariableRef.current = (tableId) => {
+  hoverVariableRef.current = (payload) => {
     if (readOnly) return;
-    if (tableId) setFocusedTableId(tableId);
+    if (payload.tableId) setFocusedTableId(payload.tableId);
+    if (payload.connectionId) setFocusedConnectionId(payload.connectionId);
     if (variableDrawerOpen) return;
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = setTimeout(() => setVariableDrawerOpen(true), 180);
@@ -705,11 +727,12 @@ export function RichTextEditor({
     else if (tab === "image" && !inImage) setTab("home");
   }, [inTable, inImage, tab]);
 
-  // Read the table connections from the current document on mount.
+  // Refresh the connection list shown in the drawer when the document or
+  // saved connections change.
   useEffect(() => {
     if (!editor) return;
-    setConnections(collectTableConnections(editor, variableStore));
-  }, [editor]);
+    setConnectionEntries(collectConnectionUsage(editor, variableStore));
+  }, [editor, connectionList]);
 
   useEffect(
     () => () => {
@@ -881,26 +904,74 @@ export function RichTextEditor({
     setContextMenu(null);
   };
 
-  const insertVariable = (table: EditorDataTable, field: { name: string; label: string }) => {
+  const ensureConnection = (table: EditorDataTable): EditorConnection => {
+    const existing =
+      variableStore.connections.find((item) => item.tableId === table.id) ??
+      connectionList.find((item) => item.tableId === table.id);
+    if (existing) {
+      if (!connectionList.some((item) => item.id === existing.id)) {
+        updateConnections([...connectionList, existing]);
+      }
+      return existing;
+    }
+    const created: EditorConnection = {
+      id: createConnectionId(),
+      name: defaultConnectionName(table.name, connectionList),
+      tableId: table.id,
+    };
+    updateConnections([...connectionList, created]);
+    if (editor) setConnectionEntries(collectConnectionUsage(editor, variableStore));
+    return created;
+  };
+
+  const createConnection = (table: EditorDataTable, name: string): EditorConnection => {
+    const created: EditorConnection = {
+      id: createConnectionId(),
+      name: name.trim() || defaultConnectionName(table.name, connectionList),
+      tableId: table.id,
+    };
+    updateConnections([...connectionList, created]);
+    if (editor) setConnectionEntries(collectConnectionUsage(editor, variableStore));
+    return created;
+  };
+
+  const insertVariable = (
+    table: EditorDataTable,
+    field: { name: string; label: string },
+    connectionOrId?: EditorConnection | string,
+    relationColumn?: string,
+  ) => {
     if (!editor) return;
+    let connection =
+      typeof connectionOrId === "string"
+        ? connectionList.find((item) => item.id === connectionOrId)
+        : connectionOrId;
+    if (!connection || connection.id.startsWith("legacy:")) {
+      connection = ensureConnection(table);
+    }
+    const path = relationColumn
+      ? `${table.slug}.${field.name}.${relationColumn}`
+      : `${table.slug}.${field.name}`;
     editor
       .chain()
       .focus()
       .insertContent({
         type: "variableRef",
-        attrs: { path: `${table.slug}.${field.name}` },
+        attrs: { path, connectionId: connection.id },
       })
       .run();
+    setFocusedConnectionId(connection.id);
     setFocusedTableId(table.id);
     setVariableTabOpen(true);
     setOpenMenu(null);
     setContextMenu(null);
   };
 
-  const shiftRow = (tableId: string, delta: number) => {
-    const count = variableStore.tables.get(tableId)?.records.length ?? 0;
+  const shiftRow = (rowKey: string, delta: number) => {
+    const table = variableStore.tableForRowKey(rowKey);
+    const count = table?.records.length ?? 0;
     if (count <= 0) return;
-    variableStore.setRow(tableId, clampRow(rows[tableId] ?? 0, count) + delta);
+    variableStore.setRow(rowKey, clampRow(rows[rowKey] ?? 0, count) + delta);
   };
 
   const toggleDataMenu = () => {
@@ -908,7 +979,6 @@ export function RichTextEditor({
       setOpenMenu(null);
       return;
     }
-    setDataMenuTableId(focusedTableId ?? dataTables?.[0]?.id ?? null);
     openMenuAt("data");
   };
 
@@ -952,7 +1022,7 @@ export function RichTextEditor({
     const viewportHeight = window.innerHeight;
     const left = Math.max(8, Math.min(rect.left, viewportWidth - POPOVER_WIDTH - 8));
     const estimatedHeight =
-      menu === "table" ? 270 : menu === "image" ? 215 : menu === "component" ? 300 : 330;
+      menu === "table" ? 270 : menu === "image" ? 215 : menu === "component" ? 300 : 430;
     const below = rect.bottom + 4;
     const top =
       below + estimatedHeight > viewportHeight - 8 &&
@@ -984,15 +1054,29 @@ export function RichTextEditor({
     : undefined;
 
   const tableById = new Map((dataTables ?? []).map((table) => [table.id, table]));
+  const focusedConnection = focusedConnectionId
+    ? connectionList.find((item) => item.id === focusedConnectionId) ?? null
+    : null;
   const activeTableId =
+    (focusedConnection && tableById.has(focusedConnection.tableId)
+      ? focusedConnection.tableId
+      : null) ??
     (focusedTableId && tableById.has(focusedTableId) ? focusedTableId : null) ??
-    connections.find((item) => tableById.has(item.tableId))?.tableId ??
+    connectionList.find((item) => tableById.has(item.tableId))?.tableId ??
     dataTables?.[0]?.id ??
     null;
   const activeTable = activeTableId ? tableById.get(activeTableId) ?? null : null;
+  const activeConnection =
+    activeTable &&
+    ((focusedConnection && focusedConnection.tableId === activeTable.id
+      ? focusedConnection
+      : null) ??
+      connectionList.find((item) => item.tableId === activeTable.id) ??
+      legacyConnection(activeTable));
   const activeRowCount = activeTable?.records.length ?? 0;
-  const activeRowIndex = activeTable ? clampRow(rows[activeTable.id] ?? 0, activeRowCount) : 0;
-  const dataMenuTable = (dataTables ?? []).find((item) => item.id === dataMenuTableId) ?? activeTable;
+  const activeRowIndex = activeConnection
+    ? clampRow(rows[activeConnection.id] ?? 0, activeRowCount)
+    : 0;
 
   return (
     <div
@@ -1561,15 +1645,18 @@ export function RichTextEditor({
                         <div
                           ref={popoverRef}
                           style={popoverStyle}
-                          className="animate-fade fixed w-[18rem] rounded-[6px] border border-line bg-canvas p-2.5 shadow-float"
+                          className="animate-fade fixed w-[20rem] rounded-[6px] border border-line bg-canvas p-2.5 shadow-float"
                         >
                           <GlobalDataPopover
-                            table={dataMenuTable}
                             tables={dataTables}
-                            onPickTable={setDataMenuTableId}
+                            connections={connectionList}
                             rows={rows}
                             onShiftRow={shiftRow}
-                            onInsertField={insertVariable}
+                            onSetRow={(rowKey, next) => variableStore.setRow(rowKey, next)}
+                            onInsertField={(connection, table, field, relationColumn) =>
+                              insertVariable(table, field, connection, relationColumn)
+                            }
+                            onCreateConnection={createConnection}
                           />
                         </div>,
                         document.body,
@@ -1831,7 +1918,10 @@ export function RichTextEditor({
                 title="Pilih tabel data"
                 value={activeTableId ?? ""}
                 disabled={!editor || (dataTables ?? []).length === 0}
-                onChange={(event) => setFocusedTableId(event.target.value || null)}
+                onChange={(event) => {
+                  setFocusedConnectionId(null);
+                  setFocusedTableId(event.target.value || null);
+                }}
                 className="h-7 max-w-[11rem] rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40"
               >
                 {(dataTables ?? []).length === 0 ? <option value="">Belum ada tabel</option> : null}
@@ -1850,8 +1940,8 @@ export function RichTextEditor({
                   </span>
                   <ToolButton
                     title="Baris sebelumnya"
-                    disabled={!editor || activeRowCount <= 0 || activeRowIndex <= 0}
-                    onClick={() => shiftRow(activeTable.id, -1)}
+                    disabled={!editor || !activeConnection || activeRowCount <= 0 || activeRowIndex <= 0}
+                    onClick={() => activeConnection && shiftRow(activeConnection.id, -1)}
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
                   </ToolButton>
@@ -1863,9 +1953,12 @@ export function RichTextEditor({
                   <ToolButton
                     title="Baris berikutnya"
                     disabled={
-                      !editor || activeRowCount <= 0 || activeRowIndex >= activeRowCount - 1
+                      !editor ||
+                      !activeConnection ||
+                      activeRowCount <= 0 ||
+                      activeRowIndex >= activeRowCount - 1
                     }
-                    onClick={() => shiftRow(activeTable.id, 1)}
+                    onClick={() => activeConnection && shiftRow(activeConnection.id, 1)}
                   >
                     <ChevronRight className="h-3.5 w-3.5" />
                   </ToolButton>
@@ -1880,19 +1973,31 @@ export function RichTextEditor({
                     value=""
                     disabled={!editor || activeTable.fields.length === 0}
                     onChange={(event) => {
-                      const field = activeTable.fields.find(
-                        (item) => item.name === event.target.value,
-                      );
-                      if (field) insertVariable(activeTable, field);
+                      const raw = event.target.value;
+                      if (!raw) return;
+                      const [fieldName, column] = raw.split("::");
+                      const field = activeTable.fields.find((item) => item.name === fieldName);
+                      if (field) insertVariable(activeTable, field, activeConnection ?? undefined, column);
                     }}
                     className="h-7 max-w-[11rem] rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40"
                   >
                     <option value="">Pilih field…</option>
-                    {activeTable.fields.map((field) => (
-                      <option key={field.name} value={field.name}>
-                        {field.label}
-                      </option>
-                    ))}
+                    {activeTable.fields.flatMap((field) =>
+                      field.relation && field.relation.columns.length > 0
+                        ? field.relation.columns.map((column) => (
+                            <option
+                              key={`${field.name}.${column.name}`}
+                              value={`${field.name}::${column.name}`}
+                            >
+                              {field.label} · {column.label}
+                            </option>
+                          ))
+                        : [
+                            <option key={field.name} value={field.name}>
+                              {field.label}
+                            </option>,
+                          ],
+                    )}
                   </select>
                 </>
               ) : (
@@ -2123,16 +2228,18 @@ export function RichTextEditor({
         onClose={() => setVariableDrawerOpen(false)}
         view={drawerView}
         onViewChange={setDrawerView}
-        connections={connections}
+        entries={connectionEntries}
         tables={dataTables ?? []}
         store={variableStore}
-        activeTable={activeTable}
-        activeTableId={activeTableId}
-        onFocusTable={setFocusedTableId}
+        activeConnectionId={activeConnection?.id ?? null}
+        onFocusConnection={(connection) => {
+          setFocusedConnectionId(connection.id);
+          setFocusedTableId(connection.tableId);
+        }}
         rows={rows}
         onShiftRow={shiftRow}
-        onSetRow={(tableId, next) => variableStore.setRow(tableId, next)}
-        onInsertField={insertVariable}
+        onSetRow={(rowKey, next) => variableStore.setRow(rowKey, next)}
+        onInsertField={(connection, table, field) => insertVariable(table, field, connection)}
       />
 
       {contextMenu ? (
@@ -2145,8 +2252,9 @@ export function RichTextEditor({
           expandedTableId={contextTableId}
           onToggleTable={setContextTableId}
           onInsertComponent={insertComponent}
-          rows={rows}
-          onInsertField={insertVariable}
+          onInsertField={(table, field, relationColumn) =>
+            insertVariable(table, field, undefined, relationColumn)
+          }
         />
       ) : null}
     </div>

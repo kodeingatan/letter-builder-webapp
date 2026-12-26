@@ -160,9 +160,17 @@ export type Block =
   | PageBreakBlock
   | RichTextBlock;
 
+export interface TableConnection {
+  id: string;
+  name: string;
+  tableId: string;
+}
+
 export interface DocumentContent {
   version: 1;
   blocks: Block[];
+  /** Named table connections saved with component documents (editor only). */
+  connections?: TableConnection[];
 }
 
 export const DEFAULT_PAGE: PageConfig = {

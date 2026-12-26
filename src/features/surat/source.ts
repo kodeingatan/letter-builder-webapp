@@ -66,7 +66,7 @@ export function getAdministrasiSource(administrasiId: string): AdministrasiSourc
   };
   const resolver = createTableRenderResolver(table.id);
   const renderData = (data: Record<string, FieldValue>): RenderRecord =>
-    resolver ? resolver(data) : (data as RenderRecord);
+    (resolver ? resolver(data) : data) as unknown as RenderRecord;
   const filtered =
     administrasi.filter.length === 0
       ? records

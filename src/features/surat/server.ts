@@ -198,7 +198,9 @@ function filterRecords(
 
   return records.filter((record) =>
     evaluateConditions(administrasi.filter, "all", context, [
-      { values: resolver ? resolver(record.data) : toRenderRecord(record.data) },
+      {
+        values: (resolver ? resolver(record.data) : toRenderRecord(record.data)) as unknown as RenderRecord,
+      },
     ]),
   );
 }
@@ -225,7 +227,7 @@ function buildSources(primaryTableId: string | null): {
         .all(table.id) as Array<{ data: string }>
     ).map((row) => {
       const data = parseJson<Record<string, FieldValue>>(row.data, {});
-      return resolver ? resolver(data) : toRenderRecord(data);
+      return (resolver ? resolver(data) : toRenderRecord(data)) as unknown as RenderRecord;
     });
   }
 
@@ -257,7 +259,9 @@ export function getSuratWorkspace(suratId: string): SuratWorkspacePayload | null
     activeData = record?.data ?? {};
   }
   const activeResolver = createTableRenderResolver(source.tableId);
-  aliases[alias] = activeResolver ? activeResolver(activeData) : toRenderRecord(activeData);
+  aliases[alias] = (activeResolver
+    ? activeResolver(activeData)
+    : toRenderRecord(activeData)) as unknown as RenderRecord;
 
   const { sources, sourceAliases } = buildSources(administrasi.dataSourceTableId);
 
@@ -339,7 +343,9 @@ export function getSuratWorkspace(suratId: string): SuratWorkspacePayload | null
         nomor: surat.number,
         tanggal: surat.letterDate,
       },
-      record: activeResolver ? activeResolver(activeData) : toRenderRecord(activeData),
+      record: (activeResolver
+        ? activeResolver(activeData)
+        : toRenderRecord(activeData)) as unknown as RenderRecord,
       aliases,
       sources,
       sourceAliases,

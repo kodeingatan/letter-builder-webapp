@@ -183,9 +183,29 @@ function blocks(value: unknown, depth = 0): Block[] {
   });
 }
 
+function connections(value: unknown): DocumentContent["connections"] {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const list = value.slice(0, 30).flatMap((entry) => {
+    if (!isRecord(entry)) return [];
+    const id = str(entry.id, 64);
+    const name = str(entry.name, 80).trim();
+    const tableId = str(entry.tableId, 64);
+    if (!id || !name || !tableId || seen.has(id)) return [];
+    seen.add(id);
+    return [{ id, name, tableId }];
+  });
+  return list.length > 0 ? list : undefined;
+}
+
 export function validateDocument(value: unknown): DocumentContent {
   if (!isRecord(value)) fail("format dokumen tidak dikenali");
-  return { version: 1, blocks: blocks(value.blocks) };
+  const savedConnections = connections(value.connections);
+  return {
+    version: 1,
+    blocks: blocks(value.blocks),
+    ...(savedConnections ? { connections: savedConnections } : {}),
+  };
 }
 
 export function validatePage(value: unknown): PageConfig {

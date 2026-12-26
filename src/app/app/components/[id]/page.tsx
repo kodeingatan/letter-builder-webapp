@@ -3,7 +3,10 @@ import { notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
 import { getComponent, listComponents } from "@/features/components/server";
 import { listRecordsForTable, tablesWithFields } from "@/features/global-tables/server";
-import { createTableRenderResolver } from "@/features/global-tables/relations";
+import {
+  buildEditorRelations,
+  createTableRenderResolver,
+} from "@/features/global-tables/relations";
 import { formatPrimitive } from "@/lib/documents/engine";
 import { listAllLetterFields } from "@/features/administrasi/fields";
 import { ComponentWorkspace } from "@/features/components/component-workspace";
@@ -34,10 +37,17 @@ export default async function ComponentEditorPage({
   const dataTables = tables.map((table) => {
     // Resolve relation fields to their display labels so the editor shows the
     // related data, not the stored relation id.
+    const rawRecords = listRecordsForTable(table.id);
     const resolveRecord = createTableRenderResolver(table.id);
+    const relations = buildEditorRelations(table.id, rawRecords);
+    const fields = table.fields.map((field) => ({
+      ...field,
+      ...(relations.fields[field.name] ? { relation: relations.fields[field.name] } : {}),
+    }));
     return {
       ...table,
-      records: listRecordsForTable(table.id).map((record) => {
+      fields,
+      records: rawRecords.map((record) => {
         const values = resolveRecord ? resolveRecord(record.data) : record.data;
         const row: Record<string, string> = {};
         for (const field of table.fields) {
@@ -45,6 +55,7 @@ export default async function ComponentEditorPage({
         }
         return row;
       }),
+      relationRows: relations.rows,
     };
   });
 
