@@ -89,6 +89,13 @@ import {
   type VariableStore,
 } from "./global-data";
 import type { EditorDataTable, TableFieldOption } from "./types";
+import { NodeSelection } from "@tiptap/pm/state";
+import {
+  ActionMenu,
+  InsertPalette,
+  type ActionItem,
+  type PaletteItem,
+} from "./quick-insert";
 import {
   buildLoopHtml,
   createLoopPreviewContext,
@@ -554,6 +561,9 @@ export function RichTextEditor({
   const [loopHoverPos, setLoopHoverPos] = useState<number | null>(null);
   const [activeLoop, setActiveLoop] = useState<LoopAttrs | null>(null);
   const [loopPreviewHtml, setLoopPreviewHtml] = useState<string | null>(null);
+  const [quickInsert, setQuickInsert] = useState<{ top: number; left: number } | null>(null);
+  const [quickLoopMenu, setQuickLoopMenu] = useState<{ top: number; left: number } | null>(null);
+  const quickShortcutRef = useRef<() => void>(() => {});
   const [, setRenderNonce] = useState(0);
   const refreshLoopRef = useRef<(instance: Editor) => void>(() => {});
   const [wrapSelection, setWrapSelection] = useState<WrapSelection | null>(null);
@@ -647,6 +657,13 @@ export function RichTextEditor({
         role: "textbox",
         "aria-multiline": "true",
         ...(ariaLabel ? { "aria-label": ariaLabel } : {}),
+      },
+      handleKeyDown: (_view, event) => {
+        if (!(event.ctrlKey || event.metaKey) || event.altKey) return false;
+        if (event.code !== "Space" && event.key !== " ") return false;
+        event.preventDefault();
+        quickShortcutRef.current();
+        return true;
       },
     },
     onCreate: ({ editor: current }) => refreshLoopRef.current(current),
@@ -835,8 +852,71 @@ export function RichTextEditor({
     if (!wrapSelection) return;
     setContextMenu(null);
     setOpenMenu(null);
+    setQuickLoopMenu(null);
     setWrapDialogOpen(true);
   };
+
+  const buildWrapSelection = (): WrapSelection | null => {
+    if (!editor) return null;
+    const selection = editor.state.selection;
+    if (selection.empty) return null;
+    const range =
+      selection instanceof NodeSelection
+        ? { from: selection.from, to: selection.to }
+        : expandSelectionToBlocks(editor, selection.from, selection.to);
+    const slice = editor.state.doc.slice(range.from, range.to);
+    const nodes = slice.content.toJSON() as Array<{ type?: string }>;
+    const firstType = nodes[0]?.type;
+    const format: LoopFormat =
+      firstType === "table"
+        ? "table"
+        : firstType === "bulletList" || firstType === "orderedList"
+          ? "list"
+          : "custom";
+    const marker: LoopMarker = firstType === "orderedList" ? "number" : "bullet";
+    let guessedSlug = "";
+    slice.content.descendants((node) => {
+      if (guessedSlug || node.type.name !== "variableRef") return;
+      guessedSlug = String(node.attrs.path ?? "").split(".")[0] ?? "";
+    });
+    const guessed = (dataTables ?? []).find((item) => item.slug === guessedSlug);
+    return {
+      from: range.from,
+      to: range.to,
+      format,
+      marker,
+      tableId: guessed?.id ?? dataTables?.[0]?.id ?? "",
+      content: nodes,
+    };
+  };
+
+  const openQuickShortcut = () => {
+    if (!editor || !editor.isEditable) return;
+    setOpenMenu(null);
+    setContextMenu(null);
+    const selection = editor.state.selection;
+    let coords: { left: number; bottom: number };
+    try {
+      coords = editor.view.coordsAtPos(selection.from);
+    } catch {
+      coords = { left: 24, bottom: 24 };
+    }
+    if (!selection.empty) {
+      setWrapSelection(buildWrapSelection());
+      setQuickInsert(null);
+      setQuickLoopMenu({
+        left: Math.max(8, Math.min(coords.left, window.innerWidth - 280)),
+        top: Math.max(8, Math.min(coords.bottom + 6, window.innerHeight - 180)),
+      });
+      return;
+    }
+    setQuickLoopMenu(null);
+    setQuickInsert({
+      left: Math.max(8, Math.min(coords.left, window.innerWidth - 328)),
+      top: Math.max(8, Math.min(coords.bottom + 6, window.innerHeight - 380)),
+    });
+  };
+  quickShortcutRef.current = openQuickShortcut;
 
   const confirmWrapLoop = ({
     table,
@@ -1227,27 +1307,7 @@ export function RichTextEditor({
     const selection = editor.state.selection;
     let wrap: WrapSelection | null = null;
     if (!selection.empty) {
-      const range = expandSelectionToBlocks(editor, selection.from, selection.to);
-      const slice = editor.state.doc.slice(range.from, range.to);
-      const nodes = slice.content.toJSON() as Array<{ type?: string }>;
-      const firstType = nodes[0]?.type;
-      const format: LoopFormat =
-        firstType === "table" ? "table" : firstType === "bulletList" || firstType === "orderedList" ? "list" : "custom";
-      const marker: LoopMarker = firstType === "orderedList" ? "number" : "bullet";
-      let guessedSlug = "";
-      slice.content.descendants((node) => {
-        if (guessedSlug || node.type.name !== "variableRef") return;
-        guessedSlug = String(node.attrs.path ?? "").split(".")[0] ?? "";
-      });
-      const guessed = (dataTables ?? []).find((item) => item.slug === guessedSlug);
-      wrap = {
-        from: range.from,
-        to: range.to,
-        format,
-        marker,
-        tableId: guessed?.id ?? dataTables?.[0]?.id ?? "",
-        content: nodes,
-      };
+      wrap = buildWrapSelection();
     } else {
       const coords = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
       if (coords && typeof coords.pos === "number") {
@@ -1379,6 +1439,72 @@ export function RichTextEditor({
     );
   };
   const renderPreviewHtml = activeTab === "render" ? buildCleanPreview() : "";
+
+  const quickItems: PaletteItem[] = [];
+  for (const table of dataTables ?? []) {
+    for (const field of table.fields) {
+      if (field.relation && field.relation.columns.length > 0) {
+        for (const column of field.relation.columns) {
+          quickItems.push({
+            key: `var:${table.id}:${field.name}:${column.name}`,
+            group: "Data",
+            label: `${field.label} · ${column.label}`,
+            hint: `Data · ${table.name}`,
+            run: () => insertVariable(table, field, undefined, column.name),
+          });
+        }
+      } else {
+        const sample = String(table.records[0]?.[field.name] ?? "");
+        quickItems.push({
+          key: `var:${table.id}:${field.name}`,
+          group: "Data",
+          label: field.label,
+          hint: sample ? `Data · ${table.name} · ${sample}` : `Data · ${table.name}`,
+          run: () => insertVariable(table, field),
+        });
+      }
+    }
+  }
+  for (const component of components ?? []) {
+    quickItems.push({
+      key: `cmp:${component.id}`,
+      group: "Komponen",
+      label: component.name,
+      hint: `Komponen${component.category ? ` · ${component.category}` : ""}`,
+      run: () => insertComponent(component),
+    });
+  }
+
+  const quickLoopActions: ActionItem[] = [];
+  if (wrapSelection) {
+    quickLoopActions.push({
+      key: "wrap",
+      label: "Bungkus blok jadi loop data",
+      hint: "Pilih tabel, format, filter, dan urutan",
+      run: openLoopWrapDialog,
+    });
+  }
+  if (editor && findLoopAtSelection(editor)) {
+    quickLoopActions.push(
+      {
+        key: "open",
+        label: "Buka pengaturan loop",
+        hint: "Ubah tabel, filter, atau urutan",
+        run: () => setTab("loop"),
+      },
+      {
+        key: "unwrap",
+        label: "Keluarkan isi dari loop",
+        run: () => unwrapLoop(editor),
+      },
+      {
+        key: "delete",
+        label: "Hapus loop",
+        danger: true,
+        run: () => deleteLoop(editor),
+      },
+    );
+  }
 
   return (
     <div
@@ -2745,6 +2871,28 @@ export function RichTextEditor({
         onConfirm={confirmWrapLoop}
         onClose={() => setWrapDialogOpen(false)}
       />
+
+      {quickInsert ? (
+        <InsertPalette
+          top={quickInsert.top}
+          left={quickInsert.left}
+          items={quickItems}
+          onClose={() => {
+            setQuickInsert(null);
+            editor?.commands.focus();
+          }}
+        />
+      ) : null}
+
+      {quickLoopMenu ? (
+        <ActionMenu
+          top={quickLoopMenu.top}
+          left={quickLoopMenu.left}
+          title="Aksi loop"
+          items={quickLoopActions}
+          onClose={() => setQuickLoopMenu(null)}
+        />
+      ) : null}
 
       <Dialog
         open={loopPreviewHtml !== null}
