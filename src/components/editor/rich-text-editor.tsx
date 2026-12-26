@@ -37,6 +37,7 @@ import {
   Columns3,
   Database,
   Eraser,
+  Eye,
   FlipHorizontal2,
   FlipVertical2,
   Highlighter,
@@ -67,7 +68,8 @@ import {
   Upload,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { ConfirmDialog } from "@/components/ui/dialog";
+import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
+import { renderRichText } from "@/lib/documents/engine";
 import {
   clampRow,
   collectConnectionUsage,
@@ -89,6 +91,7 @@ import {
 import type { EditorDataTable, TableFieldOption } from "./types";
 import {
   buildLoopHtml,
+  createLoopPreviewContext,
   deleteLoop,
   findLoopAtSelection,
   LoopBlock,
@@ -96,6 +99,7 @@ import {
   LoopPanel,
   LoopWrapDialog,
   readLoopAttrs,
+  renderLoopNodeHtml,
   unwrapLoop,
   updateLoopAttrs,
   type LoopAttrs,
@@ -134,7 +138,7 @@ const GRID_COLS = 8;
 const POPOVER_WIDTH = 256;
 const POPOVER_Z_INDEX = 9999;
 
-type ToolbarTab = "home" | "table" | "image" | "variable" | "loop";
+type ToolbarTab = "home" | "table" | "image" | "variable" | "loop" | "render";
 type ToolbarMenu = "table" | "image" | "component" | "data" | "loop";
 
 interface WrapSelection {
@@ -549,6 +553,8 @@ export function RichTextEditor({
   const [contextTableId, setContextTableId] = useState<string | null>(null);
   const [loopHoverPos, setLoopHoverPos] = useState<number | null>(null);
   const [activeLoop, setActiveLoop] = useState<LoopAttrs | null>(null);
+  const [loopPreviewHtml, setLoopPreviewHtml] = useState<string | null>(null);
+  const [, setRenderNonce] = useState(0);
   const refreshLoopRef = useRef<(instance: Editor) => void>(() => {});
   const [wrapSelection, setWrapSelection] = useState<WrapSelection | null>(null);
   const [wrapDialogOpen, setWrapDialogOpen] = useState(false);
@@ -840,21 +846,44 @@ export function RichTextEditor({
     attrs: Omit<LoopAttrs, "tableId" | "slug" | "tableName">;
   }) => {
     if (!editor || !wrapSelection) return;
+    const loopAttrs = {
+      tableId: table.id,
+      slug: table.slug,
+      tableName: table.name,
+      ...attrs,
+    };
+    const nodes = wrapSelection.content as Array<{
+      type?: string;
+      content?: Array<{ type?: string; content?: Array<{ type?: string }> }>;
+    }>;
+    const first = nodes[0];
+    const rows = first?.type === "table" ? first.content ?? [] : [];
+    const firstCells = rows[0]?.content ?? [];
+    const hasHeaderRow =
+      rows.length > 1 &&
+      firstCells.length > 0 &&
+      firstCells.every((cell) => cell.type === "tableHeader");
+    // A table header stays outside the loop; only the content rows repeat.
+    const insertContent = hasHeaderRow
+      ? [
+          { ...first, content: [rows[0]] },
+          { type: "loopBlock", attrs: loopAttrs, content: [{ ...first, content: rows.slice(1) }] },
+          ...nodes.slice(1),
+        ]
+      : [
+          {
+            type: "loopBlock",
+            attrs: loopAttrs,
+            content: wrapSelection.content,
+          },
+          ...nodes.slice(1),
+        ];
     editor
       .chain()
       .focus()
       .insertContentAt(
         { from: wrapSelection.from, to: wrapSelection.to },
-        {
-          type: "loopBlock",
-          attrs: {
-            tableId: table.id,
-            slug: table.slug,
-            tableName: table.name,
-            ...attrs,
-          },
-          content: wrapSelection.content,
-        } as never,
+        insertContent as never,
       )
       .run();
     setWrapDialogOpen(false);
@@ -1322,6 +1351,35 @@ export function RichTextEditor({
     ? clampRow(rows[activeConnection.id] ?? 0, activeRowCount)
     : 0;
 
+  const buildCleanPreview = (): string => {
+    if (!editor) return "";
+    const html = editor.getHTML();
+    if (typeof document === "undefined") return html;
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    // Replace inserted component placeholders with their rendered content.
+    container.querySelectorAll("[data-component-id]").forEach((element) => {
+      if (!(element instanceof HTMLElement)) return;
+      const id = element.getAttribute("data-component-id") ?? "";
+      const name = element.getAttribute("data-component-name") ?? id;
+      const entry = componentPreviewsRef.current.get(id);
+      const wrapper = document.createElement("div");
+      wrapper.innerHTML = entry?.html?.trim() || `<p>Komponen: ${name}</p>`;
+      element.replaceWith(wrapper);
+    });
+    // Unwrap data variable chips so the engine resolves them as plain values.
+    container.querySelectorAll("span[data-rte-variable]").forEach((element) => {
+      const path = element.getAttribute("data-rte-variable") ?? "";
+      element.replaceWith(document.createTextNode(`{{${path}}}`));
+    });
+    const context = createLoopPreviewContext(dataTablesRef.current ?? []);
+    return (
+      renderRichText(container.innerHTML, context).trim() ||
+      '<p class="rte-loop-preview-empty">Belum ada konten untuk dirender.</p>'
+    );
+  };
+  const renderPreviewHtml = activeTab === "render" ? buildCleanPreview() : "";
+
   return (
     <div
       onContextMenu={onEditorContextMenu}
@@ -1475,6 +1533,28 @@ export function RichTextEditor({
                 Loop
               </button>
             ) : null}
+            <button
+              type="button"
+              role="tab"
+              id="rte-tab-render"
+              aria-selected={activeTab === "render"}
+              aria-controls="rte-panel-render"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setTab("render");
+                setOpenMenu(null);
+                setRenderNonce((value) => value + 1);
+              }}
+              className={cn(
+                "flex shrink-0 items-center gap-1 rounded-t-[5px] px-3 py-1.5 text-[12px] font-medium transition-colors",
+                activeTab === "render"
+                  ? "border border-b-0 border-line bg-canvas text-brand"
+                  : "text-muted hover:text-ink",
+              )}
+            >
+              <Eye className="h-3 w-3" />
+              Render
+            </button>
           </div>
 
           {activeTab === "home" ? (
@@ -2000,6 +2080,36 @@ export function RichTextEditor({
                 <Redo2 className="h-3.5 w-3.5" />
               </ToolButton>
             </div>
+          ) : activeTab === "render" ? (
+            <div
+              id="rte-panel-render"
+              role="tabpanel"
+              aria-labelledby="rte-tab-render"
+              className="flex flex-wrap items-center gap-1 border-b border-line bg-canvas p-2"
+            >
+              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
+                Render
+              </span>
+              <span className="text-[11px] text-muted">
+                Pratinjau bersih tanpa penanda komponen, data, dan loop.
+              </span>
+              <ToolbarDivider />
+              <ToolButton
+                title="Segarkan pratinjau"
+                disabled={!editor}
+                onClick={() => setRenderNonce((value) => value + 1)}
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Segarkan</span>
+              </ToolButton>
+              <ToolButton
+                title="Kembali ke editor"
+                disabled={!editor}
+                onClick={() => setTab("home")}
+              >
+                <span className="text-[11px]">Kembali ke editor</span>
+              </ToolButton>
+            </div>
           ) : tab === "image" ? (
             <div
               id="rte-panel-image"
@@ -2237,6 +2347,14 @@ export function RichTextEditor({
               onInsertField={(table, field, relationColumn) =>
                 insertLoopVariable(table, field, relationColumn)
               }
+              onPreview={() => {
+                if (!editor) return;
+                const found = findLoopAtSelection(editor);
+                if (!found) return;
+                setLoopPreviewHtml(
+                  renderLoopNodeHtml(found.node, editor.schema, dataTablesRef.current ?? []),
+                );
+              }}
             />
           ) : tab === "variable" ? (
             <div
@@ -2532,10 +2650,28 @@ export function RichTextEditor({
 
       {variant === "page" ? (
         <div className="min-h-0 flex-1 overflow-y-auto bg-warm-deep/50 px-4 py-6 sm:px-8">
-          <EditorContent editor={editor} />
+          <div className={activeTab === "render" ? "hidden" : undefined}>
+            <EditorContent editor={editor} />
+          </div>
+          {activeTab === "render" ? (
+            <div
+              className={cn(PAPER_CONTENT_CLASS, "rte-render-preview")}
+              dangerouslySetInnerHTML={{ __html: renderPreviewHtml }}
+            />
+          ) : null}
         </div>
       ) : (
-        <EditorContent editor={editor} />
+        <>
+          <div className={activeTab === "render" ? "hidden" : undefined}>
+            <EditorContent editor={editor} />
+          </div>
+          {activeTab === "render" ? (
+            <div
+              className={cn(COMPACT_CONTENT_CLASS, "rte-render-preview")}
+              dangerouslySetInnerHTML={{ __html: renderPreviewHtml }}
+            />
+          ) : null}
+        </>
       )}
 
       <ConfirmDialog
@@ -2609,6 +2745,28 @@ export function RichTextEditor({
         onConfirm={confirmWrapLoop}
         onClose={() => setWrapDialogOpen(false)}
       />
+
+      <Dialog
+        open={loopPreviewHtml !== null}
+        onClose={() => setLoopPreviewHtml(null)}
+        title="Pratinjau hasil loop"
+        description="Hasil render loop saja untuk semua baris sesuai filter dan format."
+        size="lg"
+        footer={
+          <button
+            type="button"
+            onClick={() => setLoopPreviewHtml(null)}
+            className="h-8 rounded-[5px] border border-line bg-canvas px-3 text-[12px] text-muted transition-colors hover:bg-warm hover:text-ink"
+          >
+            Tutup
+          </button>
+        }
+      >
+        <div
+          className="rte-content max-h-[60vh] overflow-auto text-ink"
+          dangerouslySetInnerHTML={{ __html: loopPreviewHtml ?? "" }}
+        />
+      </Dialog>
     </div>
   );
 }

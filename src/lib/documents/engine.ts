@@ -329,22 +329,31 @@ interface RichTextLoop {
   slug: string;
   format: "table" | "list" | "custom";
   marker: "bullet" | "number";
+  numbering: boolean;
+  numberStart: number;
   filter: Condition[];
   match: "all" | "any";
   filterMode: "include" | "exclude";
+  orderBy: string;
+  orderDir: "asc" | "desc";
   emptyText: string;
 }
 
 function parseRichTextLoop(tag: string): RichTextLoop {
   const format = readAttr(tag, "data-format");
+  const rawStart = Number(readAttr(tag, "data-number-start"));
   return {
     tableId: readAttr(tag, "data-table-id"),
     slug: readAttr(tag, "data-slug"),
     format: format === "table" || format === "list" ? format : "custom",
     marker: readAttr(tag, "data-marker") === "number" ? "number" : "bullet",
+    numbering: readAttr(tag, "data-numbering") === "true",
+    numberStart: Number.isFinite(rawStart) && rawStart >= 1 ? Math.round(rawStart) : 1,
     filter: parseLoopFilter(readAttr(tag, "data-filter") || null),
     match: readAttr(tag, "data-filter-match") === "any" ? "any" : "all",
     filterMode: readAttr(tag, "data-filter-mode") === "exclude" ? "exclude" : "include",
+    orderBy: readAttr(tag, "data-order-by"),
+    orderDir: readAttr(tag, "data-order-dir") === "desc" ? "desc" : "asc",
     emptyText: readAttr(tag, "data-empty"),
   };
 }
@@ -382,7 +391,14 @@ function resolveRichText(
     }
     result += resolveVariables(rest.slice(0, open.index), context, scopes);
     const loop = parseRichTextLoop(open[0]);
-    result += renderRichTextLoop(loop, rest.slice(openEnd, close.start), context, scopes, depth);
+    const loopHtml = renderRichTextLoop(
+      loop,
+      rest.slice(openEnd, close.start),
+      context,
+      scopes,
+      depth,
+    );
+    result = mergeHeaderTable(result, loopHtml);
     rest = rest.slice(close.end);
   }
   return result;
@@ -413,22 +429,62 @@ function findLoopClose(
   return null;
 }
 
+/** Reads a cell value as trimmed text; empty when missing. */
+function orderValueText(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return typeof record.__text === "string" ? record.__text.trim() : "";
+  }
+  return String(value).trim();
+}
+
+/** Orders loop rows by one column: numbers, ISO dates, then text. */
+function sortLoopRows(rows: RenderRecord[], orderBy: string, orderDir: "asc" | "desc"): RenderRecord[] {
+  if (!orderBy) return rows;
+  const direction = orderDir === "desc" ? -1 : 1;
+  const compare = (left: string, right: string): number => {
+    const leftNumber = left === "" ? NaN : Number(left);
+    const rightNumber = right === "" ? NaN : Number(right);
+    if (!Number.isNaN(leftNumber) && !Number.isNaN(rightNumber)) return leftNumber - rightNumber;
+    if (isIsoDate(left) && isIsoDate(right)) return left.localeCompare(right);
+    return left.localeCompare(right, "id", { numeric: true, sensitivity: "base" });
+  };
+  return rows
+    .map((row, index) => ({
+      row,
+      index,
+      value: orderValueText(lookupKey(row, orderBy)),
+    }))
+    .sort((left, right) => {
+      if ((left.value === "") !== (right.value === "")) return left.value === "" ? 1 : -1;
+      const compared = compare(left.value, right.value);
+      if (compared !== 0) return compared * direction;
+      return left.index - right.index;
+    })
+    .map((entry) => entry.row);
+}
+
 function richTextLoopRows(loop: RichTextLoop, context: RenderContext, scopes: Scope[]): RenderRecord[] {
   const tableId = loop.tableId;
   const rows = tableId ? context.sources[tableId] ?? [] : [];
-  if (loop.filter.length === 0) return rows;
-  const alias = loop.slug || context.sourceAliases[tableId];
-  const matched = rows.filter((row) =>
-    evaluateConditions(loop.filter, loop.match, context, [
-      ...scopes,
-      { values: row, alias, tableId },
-    ]),
-  );
-  if (loop.filterMode === "exclude") {
-    const kept = new Set(matched);
-    return rows.filter((row) => !kept.has(row));
+  let result = rows;
+  if (loop.filter.length > 0) {
+    const alias = loop.slug || context.sourceAliases[tableId];
+    const matched = rows.filter((row) =>
+      evaluateConditions(loop.filter, loop.match, context, [
+        ...scopes,
+        { values: row, alias, tableId },
+      ]),
+    );
+    if (loop.filterMode === "exclude") {
+      const kept = new Set(matched);
+      result = rows.filter((row) => !kept.has(row));
+    } else {
+      result = matched;
+    }
   }
-  return matched;
+  return sortLoopRows(result, loop.orderBy, loop.orderDir);
 }
 
 function renderRichTextLoop(
@@ -445,20 +501,26 @@ function renderRichTextLoop(
   const alias = loop.slug || context.sourceAliases[loop.tableId] || "";
   const rowScopes: Scope[][] = rows.map((row, index) => [
     ...scopes,
-    { values: { ...row, _index: index + 1 }, alias, tableId: loop.tableId },
+    {
+      values: {
+        ...row,
+        _index: index + 1,
+        _number: loop.numbering ? loop.numberStart + index : index + 1,
+      },
+      alias,
+      tableId: loop.tableId,
+    },
   ]);
 
-  if (loop.format === "table") {
-    const tableMatch = /<table\b[^>]*>[\s\S]*?<\/table>/i.exec(inner);
-    if (tableMatch) {
-      const before = inner.slice(0, tableMatch.index);
-      const after = inner.slice(tableMatch.index + tableMatch[0].length);
-      return (
-        resolveRichText(before, context, scopes, depth + 1) +
-        renderRichTextTableLoop(tableMatch[0], rowScopes, context, scopes, depth) +
-        resolveRichText(after, context, scopes, depth + 1)
-      );
-    }
+  const tableMatch = /<table\b[^>]*>[\s\S]*?<\/table>/i.exec(inner);
+  if (tableMatch) {
+    const before = inner.slice(0, tableMatch.index);
+    const after = inner.slice(tableMatch.index + tableMatch[0].length);
+    return (
+      resolveRichText(before, context, scopes, depth + 1) +
+      renderRichTextTableLoop(tableMatch[0], rowScopes, context, scopes, depth) +
+      resolveRichText(after, context, scopes, depth + 1)
+    );
   }
 
   if (loop.format === "list") {
@@ -490,6 +552,51 @@ function renderRichTextLoop(
     .join("");
 }
 
+interface TableParts {
+  openTag: string;
+  colgroup: string;
+  rows: string[];
+}
+
+/** Splits a `<table>` into its opening tag, colgroup, and rows. */
+function parseTableHtml(html: string): TableParts | null {
+  const openMatch = /<table\b[^>]*>/i.exec(html);
+  if (!openMatch) return null;
+  const closeIndex = html.toLowerCase().lastIndexOf("</table>");
+  if (closeIndex <= openMatch.index) return null;
+  const openTag = openMatch[0];
+  const inner = html.slice(openMatch.index + openTag.length, closeIndex);
+  const colgroup = /<colgroup\b[^>]*>[\s\S]*?<\/colgroup>/i.exec(inner)?.[0] ?? "";
+  const rows = Array.from(inner.matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi), (match) => match[0]);
+  return rows.length > 0 ? { openTag, colgroup, rows } : null;
+}
+
+/**
+ * When the admin keeps the table header outside the loop, the header table is
+ * directly followed by the loop body table. Merge them into one table so the
+ * header and the repeated rows keep the same borders and column widths.
+ */
+function mergeHeaderTable(prefix: string, loopHtml: string): string {
+  const trimmedLoop = loopHtml.trimStart();
+  if (!/^<table\b/i.test(trimmedLoop) || !/<\/table>\s*$/i.test(prefix)) {
+    return prefix + loopHtml;
+  }
+  const tableStart = prefix.toLowerCase().lastIndexOf("<table");
+  if (tableStart === -1) return prefix + loopHtml;
+  const header = parseTableHtml(prefix.slice(tableStart));
+  const body = parseTableHtml(trimmedLoop);
+  if (!header || !body) return prefix + loopHtml;
+  const headerOnly = header.rows.every((row) => /<th\b/i.test(row));
+  const bodyHasHeader = body.rows.some((row) => /<th\b/i.test(row));
+  const cellCount = (row: string) => (row.match(/<t[dh]\b/gi) ?? []).length;
+  if (!headerOnly || bodyHasHeader || cellCount(header.rows[0]) !== cellCount(body.rows[0])) {
+    return prefix + loopHtml;
+  }
+  const trailing = loopHtml.slice(trimmedLoop.lastIndexOf("</table>") + "</table>".length);
+  const merged = `${header.openTag}${header.colgroup}<tbody>${header.rows.join("")}${body.rows.join("")}</tbody></table>`;
+  return prefix.slice(0, tableStart) + merged + trailing;
+}
+
 function renderRichTextTableLoop(
   tableHtml: string,
   rowScopes: Scope[][],
@@ -497,16 +604,23 @@ function renderRichTextTableLoop(
   scopes: Scope[],
   depth: number,
 ): string {
-  const rowMatches = Array.from(tableHtml.matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi));
-  if (rowMatches.length === 0) {
+  // Keep the original table tag (style, class) and colgroup so column widths
+  // edited by the admin survive the loop render.
+  const parsed = parseTableHtml(tableHtml);
+  if (!parsed) {
     return rowScopes
       .map((rowScope) => resolveRichText(tableHtml, context, rowScope, depth + 1))
       .join("");
   }
-  const firstRow = rowMatches[0][0];
-  const hasHeader = /<th\b/i.test(firstRow);
-  const header = hasHeader ? resolveRichText(firstRow, context, scopes, depth + 1) : "";
-  const templateRows = (hasHeader ? rowMatches.slice(1) : rowMatches).map((match) => match[0]);
+  const { openTag, colgroup, rows } = parsed;
+  // Leading rows with <th> cells are headers: render them once and only repeat
+  // the content rows for every data row.
+  const firstBody = rows.findIndex((row) => !/<th\b/i.test(row));
+  const headerRows = firstBody === -1 ? [] : rows.slice(0, firstBody);
+  const templateRows = firstBody === -1 ? rows : rows.slice(firstBody);
+  const header = headerRows
+    .map((row) => resolveRichText(row, context, scopes, depth + 1))
+    .join("");
   const body = rowScopes
     .map((rowScope) =>
       templateRows
@@ -514,7 +628,7 @@ function renderRichTextTableLoop(
         .join(""),
     )
     .join("");
-  return `<table><tbody>${header}${body}</tbody></table>`;
+  return `${openTag}${colgroup}<tbody>${header}${body}</tbody></table>`;
 }
 
 interface RendererState {

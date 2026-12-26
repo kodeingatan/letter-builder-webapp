@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { mergeAttributes, Node as TiptapNode, type Editor } from "@tiptap/core";
-import { DOMSerializer, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { DOMSerializer, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model";
 import { NodeSelection } from "@tiptap/pm/state";
 import { Plus, Repeat, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -23,9 +23,13 @@ export interface LoopAttrs {
   tableName: string;
   format: LoopFormat;
   marker: LoopMarker;
+  numbering: boolean;
+  numberStart: number;
   filter: Condition[];
   filterMatch: "all" | "any";
   filterMode: LoopFilterMode;
+  orderBy: string;
+  orderDir: "asc" | "desc";
   emptyText: string;
 }
 
@@ -47,7 +51,7 @@ interface LoopBlockOptions {
 }
 
 /** Render context with every table row, used only for the editor preview. */
-function createLoopPreviewContext(tables: EditorDataTable[]): RenderContext {
+export function createLoopPreviewContext(tables: EditorDataTable[]): RenderContext {
   const sources: Record<string, RenderRecord[]> = {};
   const sourceAliases: Record<string, string> = {};
   for (const table of tables) {
@@ -71,8 +75,23 @@ const LOOP_DOM_ATTRS: Array<[string, string]> = [
   ["tableName", "data-table-name"],
   ["format", "data-format"],
   ["marker", "data-marker"],
+  ["numbering", "data-numbering"],
+  ["numberStart", "data-number-start"],
+  ["orderBy", "data-order-by"],
+  ["orderDir", "data-order-dir"],
   ["emptyText", "data-empty"],
 ];
+
+/** Renders one loop node with all table rows, without editor markers. */
+export function renderLoopNodeHtml(
+  node: ProseMirrorNode,
+  schema: Schema,
+  tables: EditorDataTable[],
+): string {
+  const serializer = DOMSerializer.fromSchema(schema);
+  const serialized = serializer.serializeNode(node) as HTMLElement;
+  return renderRichText(serialized.outerHTML, createLoopPreviewContext(tables)).trim();
+}
 
 /**
  * Loop wrapper saved inside rich text: repeats its content for every row of a
@@ -153,6 +172,35 @@ export const LoopBlock = TiptapNode.create<LoopBlockOptions>({
           "data-filter-mode": attributes.filterMode === "exclude" ? "exclude" : "include",
         }),
       },
+      orderBy: {
+        default: "",
+        parseHTML: (element) => element.getAttribute("data-order-by") ?? "",
+        renderHTML: (attributes) =>
+          attributes.orderBy ? { "data-order-by": attributes.orderBy } : {},
+      },
+      orderDir: {
+        default: "asc" as "asc" | "desc",
+        parseHTML: (element) =>
+          element.getAttribute("data-order-dir") === "desc" ? "desc" : "asc",
+        renderHTML: (attributes) => ({
+          "data-order-dir": attributes.orderDir === "desc" ? "desc" : "asc",
+        }),
+      },
+      numbering: {
+        default: false,
+        parseHTML: (element) => element.getAttribute("data-numbering") === "true",
+        renderHTML: (attributes) => ({ "data-numbering": attributes.numbering ? "true" : "false" }),
+      },
+      numberStart: {
+        default: 1,
+        parseHTML: (element) => {
+          const value = Number(element.getAttribute("data-number-start"));
+          return Number.isFinite(value) && value >= 1 ? Math.round(value) : 1;
+        },
+        renderHTML: (attributes) => ({
+          "data-number-start": String(attributes.numberStart ?? 1),
+        }),
+      },
       emptyText: {
         default: "",
         parseHTML: (element) => element.getAttribute("data-empty") ?? "",
@@ -176,7 +224,7 @@ export const LoopBlock = TiptapNode.create<LoopBlockOptions>({
   },
   addNodeView() {
     const getTables = this.options.getTables;
-    return ({ node, editor }) => {
+    return ({ node, editor, getPos }) => {
       const dom = document.createElement("div");
       dom.className = "rte-loop-block";
       dom.setAttribute("data-rte-loop", "1");
@@ -184,38 +232,138 @@ export const LoopBlock = TiptapNode.create<LoopBlockOptions>({
       contentDOM.className = "rte-loop-template";
       const preview = document.createElement("div");
       preview.className = "rte-loop-preview";
-      preview.setAttribute("contenteditable", "false");
-      preview.setAttribute("aria-label", "Pratinjau loop");
+      preview.setAttribute("contenteditable", "true");
+      preview.setAttribute("aria-label", "Pratinjau loop, dapat diedit");
       dom.append(contentDOM, preview);
 
       const serializer = DOMSerializer.fromSchema(editor.schema);
       let tables = getTables();
       let context = createLoopPreviewContext(tables);
+      let lastTemplateHtml = "";
+      let lastTables = tables;
 
-      const render = (current: typeof node) => {
-        const attrs = current.attrs as Record<string, unknown>;
+      const previewFocused = () => preview.contains(document.activeElement);
+
+      const loopAtPos = (): { pos: number; node: ProseMirrorNode } | null => {
+        const pos = getPos();
+        if (typeof pos !== "number") return null;
+        const node = editor.state.doc.nodeAt(pos);
+        return node && node.type.name === "loopBlock" ? { pos, node } : null;
+      };
+
+      const syncDomAttrs = (attrs: Record<string, unknown>) => {
         for (const [key, attr] of LOOP_DOM_ATTRS) {
-          const value = attrs[key];
-          if (typeof value === "string" && value) dom.setAttribute(attr, value);
+          const raw = attrs[key];
+          const value =
+            raw === true ? "true" : raw === false || raw == null ? "" : String(raw);
+          if (value !== "") dom.setAttribute(attr, value);
           else dom.removeAttribute(attr);
         }
+      };
+
+      /** Wraps every static text node with a source index so edits in the
+       *  preview can be written back to the loop template. */
+      const markTemplateText = (serialized: HTMLElement): string => {
+        const walker = document.createTreeWalker(serialized, NodeFilter.SHOW_TEXT);
+        const texts: Text[] = [];
+        let current: Node | null;
+        while ((current = walker.nextNode())) {
+          const text = current as Text;
+          if (text.parentElement?.closest("[data-rte-variable]")) continue;
+          texts.push(text);
+        }
+        texts.forEach((text, index) => {
+          const span = document.createElement("span");
+          span.setAttribute("data-loop-src", String(index));
+          text.parentNode?.replaceChild(span, text);
+          span.appendChild(text);
+        });
+        return serialized.outerHTML;
+      };
+
+      const render = (current: typeof node, force = false) => {
+        const attrs = current.attrs as Record<string, unknown>;
+        syncDomAttrs(attrs);
         const latestTables = getTables();
         if (latestTables !== tables) {
           tables = latestTables;
           context = createLoopPreviewContext(tables);
         }
         const serialized = serializer.serializeNode(current) as HTMLElement;
-        const html = renderRichText(serialized.outerHTML, context).trim();
+        const templateHtml = serialized.outerHTML;
+        // Serialized HTML already contains every attribute.
+        if (!force && templateHtml === lastTemplateHtml && lastTables === latestTables) {
+          return;
+        }
+        lastTemplateHtml = templateHtml;
+        lastTables = latestTables;
+        const html = renderRichText(markTemplateText(serialized), context).trim();
         preview.innerHTML =
           html || '<p class="rte-loop-preview-empty">Tidak ada data untuk ditampilkan.</p>';
+        preview
+          .querySelectorAll("[data-rte-variable]")
+          .forEach((element) => element.setAttribute("contenteditable", "false"));
       };
-      render(node);
+
+      /** Writes edited preview text back into the matching template text node. */
+      const handlePreviewInput = (event: Event) => {
+        if (!editor.isEditable) return;
+        const target = event.target as HTMLElement | null;
+        const source = target?.closest("[data-loop-src]") as HTMLElement | null;
+        if (!source) return;
+        const index = Number(source.getAttribute("data-loop-src"));
+        if (!Number.isInteger(index) || index < 0) return;
+        const found = loopAtPos();
+        if (!found) return;
+        const textNodes: Array<{ pos: number; node: ProseMirrorNode }> = [];
+        editor.state.doc.descendants((child, childPos) => {
+          if (childPos < found.pos + 1 || childPos >= found.pos + found.node.nodeSize - 1) return;
+          if (child.isText) textNodes.push({ pos: childPos, node: child });
+          return true;
+        });
+        const targetText = textNodes[index];
+        if (!targetText) return;
+        const nextText = source.textContent ?? "";
+        if (nextText === targetText.node.text) return;
+        const { schema, tr } = editor.state;
+        tr.replaceWith(
+          targetText.pos,
+          targetText.pos + targetText.node.nodeSize,
+          nextText ? schema.text(nextText, targetText.node.marks) : [],
+        );
+        if (tr.docChanged) editor.view.dispatch(tr);
+      };
+
+      preview.addEventListener("input", handlePreviewInput);
+      preview.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") event.preventDefault();
+      });
+      preview.addEventListener("focusout", () => {
+        window.setTimeout(() => {
+          if (previewFocused()) return;
+          const current = loopAtPos()?.node;
+          if (current) render(current, true);
+        }, 0);
+      });
+
+      const onEditorUpdate = () => {
+        if (previewFocused()) return;
+        const current = loopAtPos()?.node;
+        if (current) render(current);
+      };
+      editor.on("update", onEditorUpdate);
+
+      render(node, true);
 
       return {
         dom,
         contentDOM,
         update: (updated) => {
           if (updated.type.name !== "loopBlock") return false;
+          if (previewFocused()) {
+            syncDomAttrs(updated.attrs as Record<string, unknown>);
+            return true;
+          }
           render(updated);
           return true;
         },
@@ -228,21 +376,29 @@ export const LoopBlock = TiptapNode.create<LoopBlockOptions>({
           if (target === dom) return true;
           return target !== contentDOM && !contentDOM.contains(target);
         },
+        destroy: () => {
+          editor.off("update", onEditorUpdate);
+        },
       };
     };
   },
 });
 
 export function readLoopAttrs(raw: Record<string, unknown>): LoopAttrs {
+  const rawStart = Number(raw.numberStart);
   return {
     tableId: typeof raw.tableId === "string" ? raw.tableId : "",
     slug: typeof raw.slug === "string" ? raw.slug : "",
     tableName: typeof raw.tableName === "string" ? raw.tableName : "",
     format: raw.format === "table" || raw.format === "list" ? raw.format : "custom",
     marker: raw.marker === "number" ? "number" : "bullet",
+    numbering: raw.numbering === true,
+    numberStart: Number.isFinite(rawStart) && rawStart >= 1 ? Math.round(rawStart) : 1,
     filter: Array.isArray(raw.filter) ? (raw.filter as Condition[]) : [],
     filterMatch: raw.filterMatch === "any" ? "any" : "all",
     filterMode: raw.filterMode === "exclude" ? "exclude" : "include",
+    orderBy: typeof raw.orderBy === "string" ? raw.orderBy : "",
+    orderDir: raw.orderDir === "desc" ? "desc" : "asc",
     emptyText: typeof raw.emptyText === "string" ? raw.emptyText : "",
   };
 }
@@ -311,9 +467,13 @@ function loopAttrsHtml(attrs: LoopAttrs, connectionId?: string): string {
     ["data-table-name", attrs.tableName],
     ["data-format", attrs.format],
     ["data-marker", attrs.marker],
+    ["data-numbering", attrs.numbering ? "true" : null],
+    ["data-number-start", attrs.numbering ? String(attrs.numberStart) : null],
     ["data-filter", attrs.filter.length > 0 ? JSON.stringify(attrs.filter) : null],
     ["data-filter-match", attrs.filterMatch],
     ["data-filter-mode", attrs.filterMode],
+    ["data-order-by", attrs.orderBy || null],
+    ["data-order-dir", attrs.orderBy ? attrs.orderDir : null],
     ["data-empty", attrs.emptyText || null],
     ["data-connection-id", connectionId || null],
   ];
@@ -333,11 +493,15 @@ export function buildLoopHtml(
   const vars = fields.map((field) => variableHtml(`${table.slug}.${field.name}`, connectionId));
   const open = `<div ${loopAttrsHtml(attrs, connectionId)}>`;
   if (attrs.format === "table") {
+    const numberHeader = attrs.numbering ? `<th><p>No</p></th>` : "";
+    const numberCell = attrs.numbering
+      ? `<td><p>${variableHtml(`${table.slug}._number`, connectionId)}</p></td>`
+      : "";
     const header = fields
       .map((field) => `<th><p>${escapeHtml(field.label)}</p></th>`)
       .join("");
     const row = vars.map((item) => `<td><p>${item}</p></td>`).join("");
-    return `${open}<table><tbody><tr>${header}</tr><tr>${row}</tr></tbody></table></div>`;
+    return `${open}<table><tbody><tr>${numberHeader}${header}</tr><tr>${numberCell}${row}</tr></tbody></table></div>`;
   }
   if (attrs.format === "list") {
     const tag = attrs.marker === "number" ? "ol" : "ul";
@@ -477,6 +641,54 @@ function FilterEditor({
   );
 }
 
+function OrderEditor({
+  fields,
+  orderBy,
+  orderDir,
+  onChange,
+  className,
+}: {
+  fields: TableFieldOption[];
+  orderBy: string;
+  orderDir: "asc" | "desc";
+  onChange: (next: { orderBy: string; orderDir: "asc" | "desc" }) => void;
+  className?: string;
+}) {
+  const hasField = fields.some((field) => field.name === orderBy);
+  return (
+    <div className={cn("flex items-center gap-1", className)}>
+      <select
+        aria-label="Urutkan loop berdasarkan kolom"
+        title="Urutkan berdasarkan kolom"
+        value={orderBy}
+        onChange={(event) => onChange({ orderBy: event.target.value, orderDir })}
+        className={cn(fieldClass, "min-w-0 flex-1")}
+      >
+        <option value="">Tanpa urutan</option>
+        {orderBy && !hasField ? <option value={orderBy}>{orderBy}</option> : null}
+        {fields.map((field) => (
+          <option key={field.name} value={field.name}>
+            Urut: {field.label}
+          </option>
+        ))}
+      </select>
+      <select
+        aria-label="Arah urutan loop"
+        title="Arah urutan"
+        value={orderDir}
+        disabled={!orderBy}
+        onChange={(event) =>
+          onChange({ orderBy, orderDir: event.target.value === "desc" ? "desc" : "asc" })
+        }
+        className={cn(fieldClass, "shrink-0")}
+      >
+        <option value="asc">Naik (A-Z, 1-9)</option>
+        <option value="desc">Turun (Z-A, 9-1)</option>
+      </select>
+    </div>
+  );
+}
+
 /** Popover content to insert a new loop from the Beranda toolbar. */
 export function LoopInsertPopover({
   tables,
@@ -495,10 +707,14 @@ export function LoopInsertPopover({
   const [tableId, setTableId] = useState<string>(tables[0]?.id ?? "");
   const [format, setFormat] = useState<LoopFormat>("table");
   const [marker, setMarker] = useState<LoopMarker>("bullet");
+  const [numbering, setNumbering] = useState(false);
+  const [numberStart, setNumberStart] = useState(1);
   const [excluded, setExcluded] = useState<Record<string, boolean>>({});
   const [conditions, setConditions] = useState<Condition[]>([]);
   const [mode, setMode] = useState<LoopFilterMode>("include");
   const [match, setMatch] = useState<"all" | "any">("all");
+  const [orderBy, setOrderBy] = useState("");
+  const [orderDir, setOrderDir] = useState<"asc" | "desc">("asc");
   const [emptyText, setEmptyText] = useState("");
 
   const table = tables.find((item) => item.id === tableId) ?? tables[0] ?? null;
@@ -521,6 +737,7 @@ export function LoopInsertPopover({
             setTableId(event.target.value);
             setExcluded({});
             setConditions([]);
+            setOrderBy("");
           }}
           className={cn(fieldClass, "min-w-0 flex-1")}
         >
@@ -557,6 +774,36 @@ export function LoopInsertPopover({
             <option value="number">Nomor (1, 2, 3)</option>
           </select>
         </label>
+      ) : null}
+      <div className="flex items-center gap-2 text-[10.5px] text-muted">
+        <label className="flex items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={numbering}
+            onChange={(event) => setNumbering(event.target.checked)}
+            className="h-3 w-3 accent-[#0075de]"
+          />
+          Penomoran otomatis
+        </label>
+        {numbering ? (
+          <label className="flex items-center gap-1">
+            <span>Mulai</span>
+            <input
+              type="number"
+              min={1}
+              max={9999}
+              aria-label="Nomor mulai"
+              value={numberStart}
+              onChange={(event) =>
+                setNumberStart(Math.max(1, Math.min(9999, Number(event.target.value) || 1)))
+              }
+              className={cn(fieldClass, "w-[3.5rem]")}
+            />
+          </label>
+        ) : null}
+      </div>
+      {numbering && format === "table" ? (
+        <p className="text-[10px] text-faint">Kolom "No" ditambahkan di awal tabel.</p>
       ) : null}
 
       <div>
@@ -611,6 +858,19 @@ export function LoopInsertPopover({
         />
       </div>
 
+      <div>
+        <p className="mb-1 text-[10.5px] text-muted">Urutan data</p>
+        <OrderEditor
+          fields={fields}
+          orderBy={orderBy}
+          orderDir={orderDir}
+          onChange={(next) => {
+            setOrderBy(next.orderBy);
+            setOrderDir(next.orderDir);
+          }}
+        />
+      </div>
+
       <input
         type="text"
         aria-label="Teks jika data kosong"
@@ -635,9 +895,13 @@ export function LoopInsertPopover({
               tableName: table.name,
               format,
               marker,
+              numbering,
+              numberStart,
               filter: conditions.filter((item) => item.field),
               filterMatch: match,
               filterMode: mode,
+              orderBy,
+              orderDir,
               emptyText: emptyText.trim(),
             },
           })
@@ -662,6 +926,7 @@ export function LoopPanel({
   onUnwrap,
   onDelete,
   onInsertField,
+  onPreview,
 }: {
   tables: EditorDataTable[];
   loop: LoopAttrs;
@@ -669,6 +934,7 @@ export function LoopPanel({
   onUnwrap: () => void;
   onDelete: () => void;
   onInsertField: (table: EditorDataTable, field: TableFieldOption, relationColumn?: string) => void;
+  onPreview?: () => void;
 }) {
   const table = tables.find((item) => item.id === loop.tableId) ?? null;
   const fields = table?.fields ?? [];
@@ -696,6 +962,9 @@ export function LoopPanel({
             filter: loop.filter.filter((item) =>
               next.fields.some((field) => field.name === item.field),
             ),
+            orderBy: next.fields.some((field) => field.name === loop.orderBy)
+              ? loop.orderBy
+              : "",
           });
         }}
         className={cn(fieldClass, "max-w-[9rem]")}
@@ -735,6 +1004,34 @@ export function LoopPanel({
         </select>
       ) : null}
 
+      <label className="flex items-center gap-1 text-[10.5px] text-muted">
+        <input
+          type="checkbox"
+          aria-label="Penomoran otomatis"
+          title="Penomoran otomatis"
+          checked={loop.numbering}
+          onChange={(event) => onUpdate({ numbering: event.target.checked })}
+          className="h-3 w-3 accent-[#0075de]"
+        />
+        Nomor
+        {loop.numbering ? (
+          <input
+            type="number"
+            min={1}
+            max={9999}
+            aria-label="Nomor mulai"
+            title="Nomor mulai"
+            value={loop.numberStart}
+            onChange={(event) =>
+              onUpdate({
+                numberStart: Math.max(1, Math.min(9999, Number(event.target.value) || 1)),
+              })
+            }
+            className={cn(fieldClass, "w-[3.5rem]")}
+          />
+        ) : null}
+      </label>
+
       <select
         aria-label="Sisipkan field loop"
         title="Sisipkan field data ke dalam loop"
@@ -744,12 +1041,17 @@ export function LoopPanel({
           const raw = event.target.value;
           if (!raw || !table) return;
           const [fieldName, column] = raw.split("::");
+          if (fieldName === "_number") {
+            onInsertField(table, { name: "_number", label: "Nomor urut", type: "number" });
+            return;
+          }
           const field = fields.find((item) => item.name === fieldName);
           if (field) onInsertField(table, field, column);
         }}
         className={cn(fieldClass, "max-w-[9.5rem]")}
       >
         <option value="">Sisipkan field…</option>
+        <option value="_number">Nomor urut</option>
         {fields.flatMap((field) =>
           field.relation && field.relation.columns.length > 0
             ? field.relation.columns.map((column) => (
@@ -775,6 +1077,14 @@ export function LoopPanel({
         className={cn(fieldClass, "w-[7.5rem]")}
       />
 
+      <OrderEditor
+        fields={fields}
+        orderBy={loop.orderBy}
+        orderDir={loop.orderDir}
+        onChange={onUpdate}
+        className="w-[17rem] shrink-0"
+      />
+
       <ToolbarDivider />
 
       <div className="min-w-[15rem] flex-1">
@@ -795,6 +1105,17 @@ export function LoopPanel({
 
       <ToolbarDivider />
 
+      {onPreview ? (
+        <button
+          type="button"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onPreview}
+          title="Lihat pratinjau hasil render loop saja"
+          className="flex h-7 items-center gap-1 rounded-[4px] border border-brand/40 bg-brand-soft px-2 text-[11px] font-medium text-brand transition-colors hover:bg-brand hover:text-white"
+        >
+          Pratinjau
+        </button>
+      ) : null}
       <button
         type="button"
         onMouseDown={(event) => event.preventDefault()}
@@ -842,9 +1163,13 @@ export function LoopWrapDialog({
   const [tableId, setTableId] = useState(initial?.tableId ?? tables[0]?.id ?? "");
   const [format, setFormat] = useState<LoopFormat>(initial?.format ?? "custom");
   const [marker, setMarker] = useState<LoopMarker>(initial?.marker ?? "bullet");
+  const [numbering, setNumbering] = useState(false);
+  const [numberStart, setNumberStart] = useState(1);
   const [conditions, setConditions] = useState<Condition[]>([]);
   const [mode, setMode] = useState<LoopFilterMode>("include");
   const [match, setMatch] = useState<"all" | "any">("all");
+  const [orderBy, setOrderBy] = useState("");
+  const [orderDir, setOrderDir] = useState<"asc" | "desc">("asc");
   const [emptyText, setEmptyText] = useState("");
   const [lastInitial, setLastInitial] = useState(initial);
   if (initial !== lastInitial) {
@@ -854,9 +1179,13 @@ export function LoopWrapDialog({
       setFormat(initial.format);
       setMarker(initial.marker);
     }
+    setNumbering(false);
+    setNumberStart(1);
     setConditions([]);
     setMode("include");
     setMatch("all");
+    setOrderBy("");
+    setOrderDir("asc");
     setEmptyText("");
   }
   const table = tables.find((item) => item.id === tableId) ?? tables[0] ?? null;
@@ -888,9 +1217,13 @@ export function LoopWrapDialog({
                 attrs: {
                   format,
                   marker,
+                  numbering,
+                  numberStart,
                   filter: conditions.filter((item) => item.field),
                   filterMatch: match,
                   filterMode: mode,
+                  orderBy,
+                  orderDir,
                   emptyText: emptyText.trim(),
                 },
               });
@@ -912,6 +1245,7 @@ export function LoopWrapDialog({
             onChange={(event) => {
               setTableId(event.target.value);
               setConditions([]);
+              setOrderBy("");
             }}
             className={fieldClass}
           >
@@ -954,6 +1288,37 @@ export function LoopWrapDialog({
             </label>
           ) : null}
         </div>
+        <div className="flex items-center gap-2 text-[11px] text-muted">
+          <label className="flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={numbering}
+              onChange={(event) => setNumbering(event.target.checked)}
+              className="h-3.5 w-3.5 accent-[#0075de]"
+            />
+            Penomoran otomatis
+          </label>
+          {numbering ? (
+            <label className="flex items-center gap-1">
+              Mulai
+              <input
+                type="number"
+                min={1}
+                max={9999}
+                value={numberStart}
+                onChange={(event) =>
+                  setNumberStart(Math.max(1, Math.min(9999, Number(event.target.value) || 1)))
+                }
+                className={cn(fieldClass, "w-[4rem]")}
+              />
+            </label>
+          ) : null}
+        </div>
+        {numbering ? (
+          <p className="text-[10.5px] text-faint">
+            Sisipkan field "Nomor urut" di tab Loop untuk menampilkan nomor di dalam blok.
+          </p>
+        ) : null}
         <div>
           <p className="mb-1 text-[11px] text-muted">Kondisi data</p>
           <FilterEditor
@@ -965,6 +1330,18 @@ export function LoopWrapDialog({
               setConditions(next.conditions);
               setMode(next.mode);
               setMatch(next.match);
+            }}
+          />
+        </div>
+        <div>
+          <p className="mb-1 text-[11px] text-muted">Urutan data</p>
+          <OrderEditor
+            fields={fields}
+            orderBy={orderBy}
+            orderDir={orderDir}
+            onChange={(next) => {
+              setOrderBy(next.orderBy);
+              setOrderDir(next.orderDir);
             }}
           />
         </div>

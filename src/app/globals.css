@@ -555,10 +555,26 @@
 
 .ProseMirror.rte-content .rte-loop-preview {
   margin-top: 8px;
-  padding-top: 8px;
+  padding: 2px 4px;
   border-top: 1px dashed rgba(26, 143, 60, 0.35);
-  cursor: default;
+  border-radius: 4px;
+  cursor: text;
   user-select: text;
+  outline: none;
+}
+
+.ProseMirror.rte-content .rte-loop-preview:hover {
+  background: rgba(26, 143, 60, 0.04);
+}
+
+.ProseMirror.rte-content .rte-loop-preview:focus-within,
+.ProseMirror.rte-content .rte-loop-preview:focus {
+  background: rgba(26, 143, 60, 0.06);
+  box-shadow: 0 0 0 2px rgba(26, 143, 60, 0.25);
+}
+
+.ProseMirror.rte-content .rte-loop-preview [contenteditable="false"] {
+  cursor: default;
 }
 
 .ProseMirror.rte-content .rte-loop-preview::before {
@@ -579,6 +595,12 @@
   color: #8a837a;
   font-family: var(--font-sans);
   font-size: 11px;
+}
+
+/* ------------------------------------------------ rich text: render preview */
+
+.rte-render-preview {
+  min-height: 8rem;
 }
 
 /* ------------------------------------------------------------------ print */
