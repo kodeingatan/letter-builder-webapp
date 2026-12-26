@@ -18,7 +18,7 @@ import { TextStyle } from "@tiptap/extension-text-style";
 import { Color } from "@tiptap/extension-color";
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
 import { Image as TiptapImage } from "@tiptap/extension-image";
-import { mergeAttributes, Node as TiptapNode } from "@tiptap/core";
+import { mergeAttributes, Node as TiptapNode, type Editor } from "@tiptap/core";
 import {
   AlignCenter,
   AlignJustify,
@@ -52,6 +52,7 @@ import {
   PanelTop,
   Quote,
   Redo2,
+  Repeat,
   Replace,
   RotateCcw,
   RotateCw,
@@ -85,7 +86,22 @@ import {
   type VariableActivatePayload,
   type VariableStore,
 } from "./global-data";
-import type { EditorDataTable } from "./types";
+import type { EditorDataTable, TableFieldOption } from "./types";
+import {
+  buildLoopHtml,
+  deleteLoop,
+  findLoopAtSelection,
+  LoopBlock,
+  LoopInsertPopover,
+  LoopPanel,
+  LoopWrapDialog,
+  readLoopAttrs,
+  unwrapLoop,
+  updateLoopAttrs,
+  type LoopAttrs,
+  type LoopFormat,
+  type LoopMarker,
+} from "./loop-block";
 
 interface RichTextEditorProps {
   value: string;
@@ -118,8 +134,43 @@ const GRID_COLS = 8;
 const POPOVER_WIDTH = 256;
 const POPOVER_Z_INDEX = 9999;
 
-type ToolbarTab = "home" | "table" | "image" | "variable";
-type ToolbarMenu = "table" | "image" | "component" | "data";
+type ToolbarTab = "home" | "table" | "image" | "variable" | "loop";
+type ToolbarMenu = "table" | "image" | "component" | "data" | "loop";
+
+interface WrapSelection {
+  from: number;
+  to: number;
+  format: LoopFormat;
+  marker: LoopMarker;
+  tableId: string;
+  content: unknown[];
+}
+
+function expandSelectionToBlocks(
+  editor: Editor,
+  from: number,
+  to: number,
+): { from: number; to: number } {
+  const doc = editor.state.doc;
+  const $from = doc.resolve(from);
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    const node = $from.node(depth);
+    if (
+      node.type.name === "table" ||
+      node.type.name === "bulletList" ||
+      node.type.name === "orderedList" ||
+      node.type.name === "blockquote"
+    ) {
+      const start = $from.before(depth);
+      const end = $from.after(depth);
+      if (to <= end) return { from: start, to: end };
+    }
+  }
+  const $to = doc.resolve(to);
+  const fromStart = $from.depth >= 1 ? $from.before(1) : from;
+  const toEnd = $to.depth >= 1 ? $to.after(1) : to;
+  return { from: Math.min(fromStart, from), to: Math.max(toEnd, to) };
+}
 
 const CONTENT_TYPOGRAPHY = [
   "rte-content text-ink outline-none",
@@ -496,6 +547,14 @@ export function RichTextEditor({
   const [localConnections, setLocalConnections] = useState<EditorConnection[]>([]);
   const [contextMenu, setContextMenu] = useState<{ left: number; top: number } | null>(null);
   const [contextTableId, setContextTableId] = useState<string | null>(null);
+  const [loopHoverPos, setLoopHoverPos] = useState<number | null>(null);
+  const [activeLoop, setActiveLoop] = useState<LoopAttrs | null>(null);
+  const refreshLoopRef = useRef<(instance: Editor) => void>(() => {});
+  const [wrapSelection, setWrapSelection] = useState<WrapSelection | null>(null);
+  const [wrapDialogOpen, setWrapDialogOpen] = useState(false);
+  const loopAnchorRef = useRef<HTMLDivElement>(null);
+  const loopHoverRef = useRef<number | null>(null);
+  const loopHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const enableEditRef = useRef<(payload: EnableEditPayload) => void>(() => {});
   enableEditRef.current = (payload) => setEnableEditTarget(payload);
   const activateVariableRef = useRef<(payload: VariableActivatePayload) => void>(() => {});
@@ -512,6 +571,8 @@ export function RichTextEditor({
   const dataAnchorRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+  const dataTablesRef = useRef(dataTables);
+  dataTablesRef.current = dataTables;
   const componentPreviewsRef = useRef(new Map<string, ComponentPreviewEntry>());
   const variableStoreRef = useRef<VariableStore | null>(null);
   if (!variableStoreRef.current) variableStoreRef.current = createVariableStore();
@@ -568,6 +629,7 @@ export function RichTextEditor({
           hoverVariableRef.current(payload),
         requestLeave: () => leaveVariableRef.current(),
       }),
+      LoopBlock.configure({ getTables: () => dataTablesRef.current ?? [] }),
       Placeholder.configure({ placeholder: placeholder ?? "Tulis konten..." }),
     ],
     content: value,
@@ -581,7 +643,10 @@ export function RichTextEditor({
         ...(ariaLabel ? { "aria-label": ariaLabel } : {}),
       },
     },
+    onCreate: ({ editor: current }) => refreshLoopRef.current(current),
+    onSelectionUpdate: ({ editor: current }) => refreshLoopRef.current(current),
     onUpdate: ({ editor: current }) => {
+      refreshLoopRef.current(current);
       // Ignore the initial update Tiptap emits while mounting content,
       // so opening a record is not marked as changed.
       if (!readyRef.current) return;
@@ -663,6 +728,137 @@ export function RichTextEditor({
 
   const inTable = Boolean(state?.inTable);
   const inImage = Boolean(state?.inImage);
+  const showLoopTab = activeLoop !== null || loopHoverPos !== null;
+  const activeTab: ToolbarTab = tab === "loop" && !activeLoop ? "home" : tab;
+  refreshLoopRef.current = (instance) => {
+    const found = findLoopAtSelection(instance);
+    const next = found
+      ? readLoopAttrs(found.node.attrs as Record<string, unknown>)
+      : null;
+    setActiveLoop((current) => {
+      const same =
+        current === next ||
+        (current !== null && next !== null && JSON.stringify(current) === JSON.stringify(next));
+      return same ? current : next;
+    });
+  };
+
+  const moveSelection = (pos: number) => {
+    if (!editor) return;
+    const docSize = editor.state.doc.content.size;
+    const safe = Math.max(0, Math.min(pos, docSize));
+    try {
+      editor.chain().focus().setTextSelection(safe).run();
+    } catch {
+      // ignore selection failures
+    }
+  };
+
+  const loopPosAtTarget = (target: HTMLElement | null): number | null => {
+    if (!editor || !target) return null;
+    const loopElement = target.closest("[data-rte-loop]");
+    if (!loopElement) return null;
+    try {
+      const anchor = loopElement.querySelector(".rte-loop-template") ?? loopElement;
+      const domPos = editor.view.posAtDOM(anchor, 0);
+      const $pos = editor.state.doc.resolve(
+        Math.max(0, Math.min(domPos, editor.state.doc.content.size)),
+      );
+      for (let depth = $pos.depth; depth > 0; depth -= 1) {
+        if ($pos.node(depth).type.name === "loopBlock") return $pos.before(depth);
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
+  const clearLoopHover = () => {
+    if (loopHoverTimerRef.current) clearTimeout(loopHoverTimerRef.current);
+    loopHoverTimerRef.current = setTimeout(() => {
+      loopHoverRef.current = null;
+      setLoopHoverPos(null);
+    }, 250);
+  };
+
+  const insertLoop = ({
+    table,
+    attrs,
+    fields,
+    connectionId,
+  }: {
+    table: EditorDataTable;
+    attrs: LoopAttrs;
+    fields: TableFieldOption[];
+    connectionId?: string;
+  }) => {
+    if (!editor) return;
+    editor
+      .chain()
+      .focus()
+      .insertContent(buildLoopHtml(attrs, table, fields, connectionId))
+      .run();
+    setOpenMenu(null);
+  };
+
+  const insertLoopVariable = (
+    table: EditorDataTable,
+    field: { name: string; label: string },
+    relationColumn?: string,
+  ) => {
+    if (!editor) return;
+    const current = findLoopAtSelection(editor);
+    const connectionId = current
+      ? connectionList.find((item) => item.tableId === String(current.node.attrs.tableId ?? ""))
+          ?.id
+      : undefined;
+    const path = relationColumn
+      ? `${table.slug}.${field.name}.${relationColumn}`
+      : `${table.slug}.${field.name}`;
+    editor
+      .chain()
+      .focus()
+      .insertContent({
+        type: "variableRef",
+        attrs: { path, connectionId: connectionId ?? "" },
+      })
+      .run();
+  };
+
+  const openLoopWrapDialog = () => {
+    if (!wrapSelection) return;
+    setContextMenu(null);
+    setOpenMenu(null);
+    setWrapDialogOpen(true);
+  };
+
+  const confirmWrapLoop = ({
+    table,
+    attrs,
+  }: {
+    table: EditorDataTable;
+    attrs: Omit<LoopAttrs, "tableId" | "slug" | "tableName">;
+  }) => {
+    if (!editor || !wrapSelection) return;
+    editor
+      .chain()
+      .focus()
+      .insertContentAt(
+        { from: wrapSelection.from, to: wrapSelection.to },
+        {
+          type: "loopBlock",
+          attrs: {
+            tableId: table.id,
+            slug: table.slug,
+            tableName: table.name,
+            ...attrs,
+          },
+          content: wrapSelection.content,
+        } as never,
+      )
+      .run();
+    setWrapDialogOpen(false);
+  };
 
   activateVariableRef.current = (payload) => {
     if (!editor) return;
@@ -737,6 +933,7 @@ export function RichTextEditor({
   useEffect(
     () => () => {
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+      if (loopHoverTimerRef.current) clearTimeout(loopHoverTimerRef.current);
     },
     [],
   );
@@ -982,25 +1179,62 @@ export function RichTextEditor({
     openMenuAt("data");
   };
 
+  const toggleLoopMenu = () => {
+    if (openMenu === "loop") {
+      setOpenMenu(null);
+      return;
+    }
+    openMenuAt("loop");
+  };
+
   const onEditorContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (readOnly || !editor) return;
     const target = event.target as HTMLElement;
     if (!target.closest(".ProseMirror")) return;
     event.preventDefault();
     setOpenMenu(null);
-    const coords = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
-    if (coords && typeof coords.pos === "number") {
-      const docSize = editor.state.doc.content.size;
-      const pos = Math.max(0, Math.min(coords.pos, docSize));
-      try {
-        editor.chain().focus().setTextSelection(pos).run();
-      } catch {
-        // ignore selection failures
+
+    // A dragged selection stays selected and can be wrapped into a data loop.
+    const selection = editor.state.selection;
+    let wrap: WrapSelection | null = null;
+    if (!selection.empty) {
+      const range = expandSelectionToBlocks(editor, selection.from, selection.to);
+      const slice = editor.state.doc.slice(range.from, range.to);
+      const nodes = slice.content.toJSON() as Array<{ type?: string }>;
+      const firstType = nodes[0]?.type;
+      const format: LoopFormat =
+        firstType === "table" ? "table" : firstType === "bulletList" || firstType === "orderedList" ? "list" : "custom";
+      const marker: LoopMarker = firstType === "orderedList" ? "number" : "bullet";
+      let guessedSlug = "";
+      slice.content.descendants((node) => {
+        if (guessedSlug || node.type.name !== "variableRef") return;
+        guessedSlug = String(node.attrs.path ?? "").split(".")[0] ?? "";
+      });
+      const guessed = (dataTables ?? []).find((item) => item.slug === guessedSlug);
+      wrap = {
+        from: range.from,
+        to: range.to,
+        format,
+        marker,
+        tableId: guessed?.id ?? dataTables?.[0]?.id ?? "",
+        content: nodes,
+      };
+    } else {
+      const coords = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
+      if (coords && typeof coords.pos === "number") {
+        const docSize = editor.state.doc.content.size;
+        const pos = Math.max(0, Math.min(coords.pos, docSize));
+        try {
+          editor.chain().focus().setTextSelection(pos).run();
+        } catch {
+          // ignore selection failures
+        }
       }
     }
     const width = 272;
-    const height = 380;
+    const height = wrap ? 420 : 380;
     setContextTableId(null);
+    setWrapSelection(wrap);
     setContextMenu({
       left: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
       top: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)),
@@ -1015,14 +1249,24 @@ export function RichTextEditor({
           ? imageAnchorRef.current
           : menu === "component"
             ? componentAnchorRef.current
-            : dataAnchorRef.current;
+            : menu === "loop"
+              ? loopAnchorRef.current
+              : dataAnchorRef.current;
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
     const viewportWidth = window.innerWidth;
     const viewportHeight = window.innerHeight;
     const left = Math.max(8, Math.min(rect.left, viewportWidth - POPOVER_WIDTH - 8));
     const estimatedHeight =
-      menu === "table" ? 270 : menu === "image" ? 215 : menu === "component" ? 300 : 430;
+      menu === "table"
+        ? 270
+        : menu === "image"
+          ? 215
+          : menu === "component"
+            ? 300
+            : menu === "loop"
+              ? 430
+              : 430;
     const below = rect.bottom + 4;
     const top =
       below + estimatedHeight > viewportHeight - 8 &&
@@ -1081,6 +1325,24 @@ export function RichTextEditor({
   return (
     <div
       onContextMenu={onEditorContextMenu}
+      onMouseOver={(event) => {
+        if (!editor || readOnly) return;
+        const target = event.target as HTMLElement;
+        if (!target.closest(".ProseMirror")) return;
+        const pos = loopPosAtTarget(target);
+        if (pos !== null) {
+          if (loopHoverTimerRef.current) clearTimeout(loopHoverTimerRef.current);
+          if (loopHoverRef.current !== pos) {
+            loopHoverRef.current = pos;
+            setLoopHoverPos(pos);
+          }
+        } else if (loopHoverRef.current !== null) {
+          clearLoopHover();
+        }
+      }}
+      onMouseLeave={() => {
+        if (loopHoverRef.current !== null) clearLoopHover();
+      }}
       className={cn(
         variant === "page"
           ? "relative flex min-h-0 flex-1 flex-col"
@@ -1187,9 +1449,35 @@ export function RichTextEditor({
                 Variabel
               </button>
             ) : null}
+            {showLoopTab ? (
+              <button
+                type="button"
+                role="tab"
+                id="rte-tab-loop"
+                aria-selected={activeTab === "loop"}
+                aria-controls="rte-panel-loop"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  if (!activeLoop && loopHoverRef.current !== null) {
+                    moveSelection(loopHoverRef.current + 2);
+                  }
+                  setTab("loop");
+                  setOpenMenu(null);
+                }}
+                className={cn(
+                  "flex shrink-0 items-center gap-1 rounded-t-[5px] px-3 py-1.5 text-[12px] font-medium transition-colors",
+                  activeTab === "loop"
+                    ? "border border-b-0 border-line bg-canvas text-brand"
+                    : "text-muted hover:text-ink",
+                )}
+              >
+                <Repeat className="h-3 w-3" />
+                Loop
+              </button>
+            ) : null}
           </div>
 
-          {tab === "home" ? (
+          {activeTab === "home" ? (
             <div
               id="rte-panel-home"
               role="tabpanel"
@@ -1665,6 +1953,36 @@ export function RichTextEditor({
                 </div>
               ) : null}
 
+              {dataTables ? (
+                <div ref={loopAnchorRef} className="relative">
+                  <ToolButton
+                    title="Sisipkan loop data"
+                    active={openMenu === "loop" || activeLoop !== null}
+                    disabled={!editor}
+                    onClick={toggleLoopMenu}
+                  >
+                    <Repeat className="h-3.5 w-3.5" />
+                    <span className="text-[11px]">Loop</span>
+                  </ToolButton>
+                  {openMenu === "loop" && typeof document !== "undefined"
+                    ? createPortal(
+                        <div
+                          ref={popoverRef}
+                          style={popoverStyle}
+                          className="animate-fade fixed max-h-[70vh] w-[20rem] overflow-y-auto rounded-[6px] border border-line bg-canvas p-2.5 shadow-float"
+                        >
+                          <LoopInsertPopover
+                            tables={dataTables}
+                            connections={connectionList}
+                            onInsert={insertLoop}
+                          />
+                        </div>,
+                        document.body,
+                      )
+                    : null}
+                </div>
+              ) : null}
+
               <ToolbarDivider />
 
               <ToolButton
@@ -1903,6 +2221,23 @@ export function RichTextEditor({
                 <span className="text-[11px]">Hapus gambar</span>
               </ToolButton>
             </div>
+          ) : activeTab === "loop" && activeLoop ? (
+            <LoopPanel
+              tables={dataTables ?? []}
+              loop={activeLoop}
+              onUpdate={(patch) => {
+                if (editor) updateLoopAttrs(editor, patch);
+              }}
+              onUnwrap={() => {
+                if (editor) unwrapLoop(editor);
+              }}
+              onDelete={() => {
+                if (editor) deleteLoop(editor);
+              }}
+              onInsertField={(table, field, relationColumn) =>
+                insertLoopVariable(table, field, relationColumn)
+              }
+            />
           ) : tab === "variable" ? (
             <div
               id="rte-panel-variable"
@@ -2255,8 +2590,25 @@ export function RichTextEditor({
           onInsertField={(table, field, relationColumn) =>
             insertVariable(table, field, undefined, relationColumn)
           }
+          onWrapLoop={wrapSelection ? openLoopWrapDialog : undefined}
         />
       ) : null}
+
+      <LoopWrapDialog
+        open={wrapDialogOpen}
+        tables={dataTables ?? []}
+        initial={
+          wrapSelection
+            ? {
+                tableId: wrapSelection.tableId,
+                format: wrapSelection.format,
+                marker: wrapSelection.marker,
+              }
+            : null
+        }
+        onConfirm={confirmWrapLoop}
+        onClose={() => setWrapDialogOpen(false)}
+      />
     </div>
   );
 }

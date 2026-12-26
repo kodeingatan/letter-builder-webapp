@@ -517,6 +517,70 @@
   border-radius: 6px;
 }
 
+/* ------------------------------------------------ rich text: data loop block */
+
+.ProseMirror.rte-content .rte-loop-block {
+  position: relative;
+  margin: 10px 0;
+  padding: 14px 10px 8px;
+  border: 1px dashed rgba(26, 143, 60, 0.5);
+  border-left: 3px solid rgba(26, 143, 60, 0.65);
+  border-radius: 6px;
+  background: rgba(26, 143, 60, 0.03);
+}
+
+.ProseMirror.rte-content .rte-loop-block::before {
+  content: "Loop " attr(data-slug) " · " attr(data-format);
+  position: absolute;
+  top: -8px;
+  left: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #1a8f3c;
+  color: #ffffff;
+  font-family: var(--font-sans);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.5;
+  user-select: none;
+  pointer-events: none;
+}
+
+.ProseMirror.rte-content .rte-loop-block.ProseMirror-selectednode {
+  outline: 2px solid #1a8f3c;
+  outline-offset: 2px;
+}
+
+.ProseMirror.rte-content .rte-loop-preview {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(26, 143, 60, 0.35);
+  cursor: default;
+  user-select: text;
+}
+
+.ProseMirror.rte-content .rte-loop-preview::before {
+  content: "Pratinjau data";
+  display: block;
+  margin-bottom: 4px;
+  color: #1a8f3c;
+  font-family: var(--font-sans);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.ProseMirror.rte-content .rte-loop-preview-empty {
+  margin: 0;
+  color: #8a837a;
+  font-family: var(--font-sans);
+  font-size: 11px;
+}
+
 /* ------------------------------------------------------------------ print */
 
 @page {

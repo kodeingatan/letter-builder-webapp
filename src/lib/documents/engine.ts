@@ -9,6 +9,7 @@ import type {
   TextMark,
 } from "./types";
 import { escapeHtml, richTextToLines } from "./blocks";
+import { parseLoopFilter } from "./loop-filter";
 
 /**
  * Deterministic rendering engine.
@@ -192,6 +193,15 @@ export function resolvePath(
     return nestedLookup(context.record, rest);
   }
 
+  // Loop scopes win over the active-record aliases, so `{{slug.field}}` inside
+  // a loop resolves the current row instead of the letter's active row.
+  for (let index = scopes.length - 1; index >= 0; index -= 1) {
+    const scope = scopes[index];
+    if (scope.alias && scope.alias === head) {
+      return nestedLookup(scope.values, rest);
+    }
+  }
+
   const aliased = context.aliases[head];
   if (aliased) {
     return nestedLookup(aliased, rest);
@@ -199,9 +209,6 @@ export function resolvePath(
 
   for (let index = scopes.length - 1; index >= 0; index -= 1) {
     const scope = scopes[index];
-    if (scope.alias && scope.alias === head) {
-      return nestedLookup(scope.values, rest);
-    }
     if (rest.length === 0) {
       const value = lookupKey(scope.values, head);
       if (value !== undefined) return value;
@@ -291,13 +298,223 @@ function resolveInline(
 const EXPRESSION_TAG = /\{\{\s*([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*)\s*\}\}/g;
 
 /** Replaces `{{path}}` variables inside rich text HTML; tags stay untouched. */
-function resolveRichText(html: string, context: RenderContext, scopes: Scope[]): string {
+function resolveVariables(html: string, context: RenderContext, scopes: Scope[]): string {
   if (!html.includes("{{")) return html;
   return html.replace(EXPRESSION_TAG, (_match, path: string) => {
     const value = resolvePath(path, context, scopes);
     if (value === undefined) return "—";
     return escapeHtml(formatPrimitive(value));
   });
+}
+
+/** Decodes the HTML entities a serializer writes inside attribute values. */
+function decodeAttr(value: string): string {
+  return value
+    .replace(/&quot;/g, '"')
+    .replace(/&#34;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+function readAttr(tag: string, name: string): string {
+  const match = new RegExp(`\\b${name}\\s*=\\s*("([^"]*)"|'([^']*)')`, "i").exec(tag);
+  if (!match) return "";
+  return decodeAttr(match[2] ?? match[3] ?? "");
+}
+
+interface RichTextLoop {
+  tableId: string;
+  slug: string;
+  format: "table" | "list" | "custom";
+  marker: "bullet" | "number";
+  filter: Condition[];
+  match: "all" | "any";
+  filterMode: "include" | "exclude";
+  emptyText: string;
+}
+
+function parseRichTextLoop(tag: string): RichTextLoop {
+  const format = readAttr(tag, "data-format");
+  return {
+    tableId: readAttr(tag, "data-table-id"),
+    slug: readAttr(tag, "data-slug"),
+    format: format === "table" || format === "list" ? format : "custom",
+    marker: readAttr(tag, "data-marker") === "number" ? "number" : "bullet",
+    filter: parseLoopFilter(readAttr(tag, "data-filter") || null),
+    match: readAttr(tag, "data-filter-match") === "any" ? "any" : "all",
+    filterMode: readAttr(tag, "data-filter-mode") === "exclude" ? "exclude" : "include",
+    emptyText: readAttr(tag, "data-empty"),
+  };
+}
+
+/**
+ * Replaces variables inside rich text HTML. Loop wrappers (`div[data-rte-loop]`)
+ * are expanded per data row of their table, so a component can list or table
+ * all rows from one formatted block.
+ */
+function resolveRichText(
+  html: string,
+  context: RenderContext,
+  scopes: Scope[],
+  depth = 0,
+): string {
+  if (!html.includes("data-rte-loop")) return resolveVariables(html, context, scopes);
+  if (depth > MAX_DEPTH) return resolveVariables(html, context, scopes);
+
+  const openTag = /<div\b[^>]*\bdata-rte-loop\b[^>]*>/i;
+  const divTag = /<\/?div\b[^>]*>/gi;
+  let result = "";
+  let rest = html;
+
+  while (true) {
+    const open = openTag.exec(rest);
+    if (!open) {
+      result += resolveVariables(rest, context, scopes);
+      break;
+    }
+    const openEnd = open.index + open[0].length;
+    const close = findLoopClose(rest, openEnd, divTag);
+    if (!close) {
+      result += resolveVariables(rest.slice(open.index), context, scopes);
+      break;
+    }
+    result += resolveVariables(rest.slice(0, open.index), context, scopes);
+    const loop = parseRichTextLoop(open[0]);
+    result += renderRichTextLoop(loop, rest.slice(openEnd, close.start), context, scopes, depth);
+    rest = rest.slice(close.end);
+  }
+  return result;
+}
+
+/** Expands variables and loop wrappers in rich text HTML. */
+export function renderRichText(html: string, context: RenderContext): string {
+  return resolveRichText(html, context, []);
+}
+
+/** Finds the closing `</div>` that matches a loop wrapper starting at `from`. */
+function findLoopClose(
+  html: string,
+  from: number,
+  divTag: RegExp,
+): { start: number; end: number } | null {
+  divTag.lastIndex = from;
+  let level = 1;
+  let match: RegExpExecArray | null;
+  while ((match = divTag.exec(html))) {
+    if (match[0].startsWith("</")) {
+      level -= 1;
+      if (level === 0) return { start: match.index, end: match.index + match[0].length };
+    } else if (!match[0].endsWith("/>")) {
+      level += 1;
+    }
+  }
+  return null;
+}
+
+function richTextLoopRows(loop: RichTextLoop, context: RenderContext, scopes: Scope[]): RenderRecord[] {
+  const tableId = loop.tableId;
+  const rows = tableId ? context.sources[tableId] ?? [] : [];
+  if (loop.filter.length === 0) return rows;
+  const alias = loop.slug || context.sourceAliases[tableId];
+  const matched = rows.filter((row) =>
+    evaluateConditions(loop.filter, loop.match, context, [
+      ...scopes,
+      { values: row, alias, tableId },
+    ]),
+  );
+  if (loop.filterMode === "exclude") {
+    const kept = new Set(matched);
+    return rows.filter((row) => !kept.has(row));
+  }
+  return matched;
+}
+
+function renderRichTextLoop(
+  loop: RichTextLoop,
+  inner: string,
+  context: RenderContext,
+  scopes: Scope[],
+  depth: number,
+): string {
+  const rows = richTextLoopRows(loop, context, scopes);
+  if (rows.length === 0) {
+    return loop.emptyText ? `<p>${escapeHtml(loop.emptyText)}</p>` : "";
+  }
+  const alias = loop.slug || context.sourceAliases[loop.tableId] || "";
+  const rowScopes: Scope[][] = rows.map((row, index) => [
+    ...scopes,
+    { values: { ...row, _index: index + 1 }, alias, tableId: loop.tableId },
+  ]);
+
+  if (loop.format === "table") {
+    const tableMatch = /<table\b[^>]*>[\s\S]*?<\/table>/i.exec(inner);
+    if (tableMatch) {
+      const before = inner.slice(0, tableMatch.index);
+      const after = inner.slice(tableMatch.index + tableMatch[0].length);
+      return (
+        resolveRichText(before, context, scopes, depth + 1) +
+        renderRichTextTableLoop(tableMatch[0], rowScopes, context, scopes, depth) +
+        resolveRichText(after, context, scopes, depth + 1)
+      );
+    }
+  }
+
+  if (loop.format === "list") {
+    const listMatch = /<(ul|ol)\b[^>]*>([\s\S]*?)<\/\1>/i.exec(inner);
+    if (listMatch) {
+      const items = listMatch[2].match(/<li\b[^>]*>[\s\S]*?<\/li>/gi) ?? [];
+      if (items.length > 0) {
+        const tag = loop.marker === "number" ? "ol" : "ul";
+        const before = inner.slice(0, listMatch.index);
+        const after = inner.slice(listMatch.index + listMatch[0].length);
+        const body = rowScopes
+          .map((rowScope) =>
+            items
+              .map((item) => resolveRichText(item, context, rowScope, depth + 1))
+              .join(""),
+          )
+          .join("");
+        return (
+          resolveRichText(before, context, scopes, depth + 1) +
+          `<${tag}>${body}</${tag}>` +
+          resolveRichText(after, context, scopes, depth + 1)
+        );
+      }
+    }
+  }
+
+  return rowScopes
+    .map((rowScope) => resolveRichText(inner, context, rowScope, depth + 1))
+    .join("");
+}
+
+function renderRichTextTableLoop(
+  tableHtml: string,
+  rowScopes: Scope[][],
+  context: RenderContext,
+  scopes: Scope[],
+  depth: number,
+): string {
+  const rowMatches = Array.from(tableHtml.matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi));
+  if (rowMatches.length === 0) {
+    return rowScopes
+      .map((rowScope) => resolveRichText(tableHtml, context, rowScope, depth + 1))
+      .join("");
+  }
+  const firstRow = rowMatches[0][0];
+  const hasHeader = /<th\b/i.test(firstRow);
+  const header = hasHeader ? resolveRichText(firstRow, context, scopes, depth + 1) : "";
+  const templateRows = (hasHeader ? rowMatches.slice(1) : rowMatches).map((match) => match[0]);
+  const body = rowScopes
+    .map((rowScope) =>
+      templateRows
+        .map((templateRow) => resolveRichText(templateRow, context, rowScope, depth + 1))
+        .join(""),
+    )
+    .join("");
+  return `<table><tbody>${header}${body}</tbody></table>`;
 }
 
 interface RendererState {

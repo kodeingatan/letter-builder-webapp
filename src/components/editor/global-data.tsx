@@ -10,7 +10,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Node as TiptapNode, type Editor } from "@tiptap/core";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Repeat } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DrawerEmpty, RightDrawer } from "@/components/ui/drawer";
 import type {
@@ -926,6 +926,7 @@ export function GlobalDataContextMenu({
   onToggleTable,
   onInsertComponent,
   onInsertField,
+  onWrapLoop,
 }: {
   top: number;
   left: number;
@@ -936,6 +937,8 @@ export function GlobalDataContextMenu({
   onToggleTable: (tableId: string | null) => void;
   onInsertComponent: (component: { id: string; name: string }) => void;
   onInsertField: (table: EditorDataTable, field: TableFieldOption, relationColumn?: string) => void;
+  /** Shown when a block is selected: wrap that block into a data loop. */
+  onWrapLoop?: () => void;
 }) {
   return createPortal(
     <div
@@ -943,6 +946,17 @@ export function GlobalDataContextMenu({
       style={{ top, left, zIndex: 10000 }}
       className="animate-fade fixed max-h-[70vh] w-[17rem] overflow-y-auto rounded-[6px] border border-line bg-canvas p-2 shadow-float"
     >
+      {onWrapLoop ? (
+        <button
+          type="button"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onWrapLoop}
+          className="mb-1.5 flex w-full items-center gap-1.5 rounded-[4px] border border-line bg-canvas px-2 py-1.5 text-left text-[11.5px] font-medium text-ink transition-colors hover:border-brand/40 hover:bg-brand-soft"
+        >
+          <Repeat className="h-3.5 w-3.5 text-brand" />
+          Loop data dari blok terpilih
+        </button>
+      ) : null}
       <p className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-wide text-faint">
         Sisipkan data global
       </p>
