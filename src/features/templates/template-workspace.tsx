@@ -422,7 +422,7 @@ export function TemplateWorkspace({
           <p className="py-8 text-center text-[12px] text-muted">Memuat versi…</p>
         ) : versions.length === 0 ? (
           <EmptyState
-            icon={Clock}
+            icon={<Clock className="h-4 w-4" />}
             compact
             title="Belum ada versi"
             description="Simpan template untuk membuat versi pertama."

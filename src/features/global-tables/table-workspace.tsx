@@ -765,7 +765,7 @@ export function TableWorkspace({
           fields.length === 0 ? (
             <div className="p-4">
               <EmptyState
-                icon={Table2}
+                icon={<Table2 className="h-4 w-4" />}
                 compact
                 title="Belum ada field"
                 description="Tambahkan field seperti nama, nip, atau unit_kerja."
@@ -916,7 +916,7 @@ export function TableWorkspace({
         ) : fields.length === 0 ? (
           <div className="p-4">
             <EmptyState
-              icon={Table2}
+              icon={<Table2 className="h-4 w-4" />}
               compact
               title="Struktur belum siap"
               description="Tambahkan field terlebih dahulu sebelum mengisi data."
@@ -1135,7 +1135,7 @@ export function TableWorkspace({
         ) : deletedRecords.length === 0 ? (
           <div className="p-4">
             <EmptyState
-              icon={Trash2}
+              icon={<Trash2 className="h-4 w-4" />}
               compact
               title="Recycle Bin kosong"
               description="Baris data yang dihapus akan muncul di sini dan dapat dipulihkan kembali."

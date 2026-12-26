@@ -13,7 +13,7 @@ export default async function SuratPage({
   searchParams: Promise<{ administrasi?: string }>;
 }) {
   const { administrasi } = await searchParams;
-  const [letters, administrasiList] = await Promise.all([
+  const [letters, administrasiList, user] = await Promise.all([
     Promise.resolve(listSurat()),
     Promise.resolve(listAdministrasi()),
     getCurrentUser(),
@@ -26,5 +26,11 @@ export default async function SuratPage({
     }))
     .filter((group) => group.administrasi.status === "active" || group.letters.length > 0);
 
-  return <SuratIndex groups={groups} defaultAdministrasiId={administrasi} />;
+  return (
+    <SuratIndex
+      groups={groups}
+      defaultAdministrasiId={administrasi}
+      canDelete={user?.role === "admin"}
+    />
+  );
 }

@@ -38,7 +38,7 @@ export function EmptyState({
   action,
   compact,
 }: {
-  icon?: React.ComponentType<{ className?: string }>;
+  icon?: ReactNode;
   title: string;
   description?: string;
   action?: ReactNode;
@@ -53,7 +53,7 @@ export function EmptyState({
     >
       {Icon ? (
         <div className="mb-2.5 flex h-9 w-9 items-center justify-center rounded-full border border-line bg-canvas text-muted">
-          <Icon className="h-4 w-4" />
+          {Icon}
         </div>
       ) : null}
       <p className="text-[13px] font-medium text-ink">{title}</p>

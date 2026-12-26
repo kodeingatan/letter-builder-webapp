@@ -156,6 +156,42 @@ export function deleteTemplate(templateId: string): void {
   db.prepare("DELETE FROM templates WHERE id = ?").run(templateId);
 }
 
+export function deleteTemplatesMany(ids: string[]): number {
+  const unique = Array.from(new Set(ids));
+  if (unique.length === 0) return 0;
+
+  const db = getDb();
+  const placeholders = unique.map(() => "?").join(",");
+  const used = db
+    .prepare(
+      `SELECT DISTINCT t.name AS template
+       FROM templates t
+       JOIN administrasi_steps s ON s.template_id = t.id
+       WHERE t.id IN (${placeholders})
+       ORDER BY t.name COLLATE NOCASE`,
+    )
+    .all(...unique) as Array<{ template: string }>;
+
+  if (used.length > 0) {
+    const names = used.map((row) => row.template);
+    throw new ApiError(
+      409,
+      `Template masih dipakai pada administrasi: ${names.join(", ")}. Lepas dari administrasi terlebih dahulu.`,
+      { templates: names },
+    );
+  }
+
+  const statement = db.prepare("DELETE FROM templates WHERE id = ?");
+  let deleted = 0;
+  const transaction = db.transaction(() => {
+    for (const id of unique) {
+      deleted += statement.run(id).changes;
+    }
+  });
+  transaction();
+  return deleted;
+}
+
 export function listVersions(templateId: string): TemplateVersion[] {
   const rows = getDb()
     .prepare(

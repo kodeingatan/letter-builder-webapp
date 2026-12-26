@@ -11,3 +11,7 @@ export const templateInputSchema = z.object({
 export const templateVersionInputSchema = z.object({
   version: z.number().int().min(1),
 });
+
+export const bulkDeleteTemplateSchema = z.object({
+  ids: z.array(z.string().trim().min(1)).min(1, "Pilih minimal satu template.").max(100),
+});

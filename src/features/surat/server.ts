@@ -624,6 +624,22 @@ export function deleteSuratBatch(batchId: string): void {
   getDb().prepare("DELETE FROM surat WHERE batch_id = ?").run(batchId);
 }
 
+export function deleteSuratMany(ids: string[]): number {
+  const unique = Array.from(new Set(ids));
+  if (unique.length === 0) return 0;
+
+  const db = getDb();
+  const statement = db.prepare("DELETE FROM surat WHERE id = ?");
+  let deleted = 0;
+  const transaction = db.transaction(() => {
+    for (const id of unique) {
+      deleted += statement.run(id).changes;
+    }
+  });
+  transaction();
+  return deleted;
+}
+
 export function listSuratVersions(suratId: string): SuratVersion[] {
   const rows = getDb()
     .prepare(

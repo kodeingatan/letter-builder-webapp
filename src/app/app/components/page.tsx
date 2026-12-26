@@ -35,7 +35,7 @@ export default async function ComponentsPage() {
       <div className="flex-1 overflow-y-auto p-4 sm:p-5">
         {components.length === 0 ? (
           <EmptyState
-            icon={Blocks}
+            icon={<Blocks className="h-4 w-4" />}
             title="Belum ada component"
             description="Component memungkinkan satu blok dipakai di banyak template tanpa duplikasi."
             action={canEdit ? <NewComponentButton /> : null}

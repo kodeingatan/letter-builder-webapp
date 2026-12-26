@@ -17,3 +17,7 @@ export const saveSuratSchema = z.object({
 export const restoreSuratVersionSchema = z.object({
   version: z.number().int().min(1),
 });
+
+export const bulkDeleteSuratSchema = z.object({
+  ids: z.array(z.string().trim().min(1)).min(1, "Pilih minimal satu surat.").max(100),
+});

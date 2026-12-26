@@ -28,7 +28,7 @@ export default async function AdministrasiPage() {
       <div className="flex-1 overflow-y-auto p-4 sm:p-5">
         {items.length === 0 ? (
           <EmptyState
-            icon={Workflow}
+            icon={<Workflow className="h-4 w-4" />}
             title="Belum ada administrasi"
             description="Susun alur seperti SPPD: surat perintah, laporan, lalu berita acara."
             action={user?.role === "admin" ? <NewAdministrasiButton /> : null}

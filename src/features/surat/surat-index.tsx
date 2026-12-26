@@ -12,6 +12,7 @@ import {
   Printer,
   Search,
   Send,
+  Trash2,
 } from "lucide-react";
 import type { AdministrasiRecord } from "@/lib/entities";
 import type { SuratListRow } from "./server";
@@ -20,7 +21,7 @@ import { formatDate, formatRelative, todayIso } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox, Input, Select } from "@/components/ui/input";
-import { Dialog } from "@/components/ui/dialog";
+import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
 import { EmptyState, PageHeader, Tabs } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
@@ -35,9 +36,11 @@ interface Group {
 export function SuratIndex({
   groups,
   defaultAdministrasiId,
+  canDelete = false,
 }: {
   groups: Group[];
   defaultAdministrasiId?: string;
+  canDelete?: boolean;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -48,6 +51,8 @@ export function SuratIndex({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [createOpen, setCreateOpen] = useState(false);
   const [bulkLoading, setBulkLoading] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const activeAdministrasi = groups
     .map((group) => group.administrasi)
@@ -114,6 +119,30 @@ export function SuratIndex({
       toast.success(`${selectedIds.length} dokumen DOCX diunduh`);
     } finally {
       setBulkLoading(false);
+    }
+  };
+
+  const deleteSelected = async () => {
+    if (selectedIds.length === 0) return;
+    setDeleting(true);
+    try {
+      const response = await fetch("/api/surat/bulk-delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: selectedIds }),
+      });
+      const payload = (await response.json()) as { deleted?: number; error?: string };
+      if (!response.ok) {
+        toast.error(payload.error ?? "Gagal menghapus surat.");
+        return;
+      }
+      const count = payload.deleted ?? selectedIds.length;
+      setSelected(new Set());
+      setDeleteOpen(false);
+      toast.success(`${count} surat dihapus`);
+      router.refresh();
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -186,6 +215,17 @@ export function SuratIndex({
               <FileArchive className="h-3 w-3" />
               DOCX (.zip)
             </Button>
+            {canDelete ? (
+              <Button
+                size="xs"
+                variant="danger"
+                onClick={() => setDeleteOpen(true)}
+                disabled={bulkLoading}
+              >
+                <Trash2 className="h-3 w-3" />
+                Hapus
+              </Button>
+            ) : null}
             <Button size="xs" variant="ghost" onClick={() => setSelected(new Set())}>
               Bersihkan
             </Button>
@@ -196,7 +236,7 @@ export function SuratIndex({
       <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
         {totalLetters === 0 ? (
           <EmptyState
-            icon={Send}
+            icon={<Send className="h-4 w-4" />}
             title="Belum ada surat"
             description="Pilih administrasi dan baris data untuk membuat surat pertama. Nomor surat dibuat otomatis."
             action={
@@ -207,7 +247,12 @@ export function SuratIndex({
             }
           />
         ) : filteredGroups.length === 0 ? (
-          <EmptyState icon={Search} compact title="Tidak ada surat yang cocok" description="Ubah kata kunci atau filter status." />
+          <EmptyState
+            icon={<Search className="h-4 w-4" />}
+            compact
+            title="Tidak ada surat yang cocok"
+            description="Ubah kata kunci atau filter status."
+          />
         ) : (
           <div className="flex flex-col gap-3">
             {filteredGroups.map((group) => {
@@ -352,6 +397,19 @@ export function SuratIndex({
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={deleteOpen}
+        title="Hapus surat terpilih?"
+        description={`${selectedIds.length} surat beserta riwayat versinya akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.`}
+        confirmLabel={`Hapus ${selectedIds.length} surat`}
+        destructive
+        loading={deleting}
+        onConfirm={deleteSelected}
+        onClose={() => {
+          if (!deleting) setDeleteOpen(false);
+        }}
+      />
 
       <CreateSuratDialog
         open={createOpen}

@@ -25,7 +25,7 @@ export default async function TablesPage() {
       <div className="flex-1 overflow-y-auto p-4 sm:p-5">
         {tables.length === 0 ? (
           <EmptyState
-            icon={Table2}
+            icon={<Table2 className="h-4 w-4" />}
             title="Belum ada tabel data"
             description="Mulai dengan tabel data induk seperti Pegawai atau Kegiatan."
             action={user?.role === "admin" ? <NewTableButton /> : null}
