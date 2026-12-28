@@ -281,7 +281,7 @@ function formatDateTime(date: Date, pattern: string): string {
   }
 }
 
-interface HeaderFooterRenderInfo {
+export interface HeaderFooterRenderInfo {
   totalPages: number;
   info: HeaderFooterInfo;
   styleRef: string;

@@ -3,7 +3,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { ResolvedBlock } from "@/lib/documents/engine";
-import type { PageConfig } from "@/lib/documents/types";
+import type { HeaderFooterConfig, PageConfig } from "@/lib/documents/types";
+import { normalizeHeaderFooter } from "@/lib/documents/header-footer";
+import {
+  HeaderFooterSheetMarks,
+  type HeaderFooterRenderInfo,
+} from "@/components/editor/header-footer";
+import { mmToPx } from "@/components/editor/pagination";
 import { DocumentView, paperDimensions } from "./document-view";
 import { extractFlowEntries, paginateFlowEntries } from "./flow-paginator";
 import { cn } from "@/lib/utils";
@@ -33,11 +39,35 @@ export function splitRichTextPageBreaks(blocks: ResolvedBlock[]): ResolvedBlock[
       result.push(block);
       continue;
     }
-    const parsed = new DOMParser().parseFromString(`<div>${block.html}</div>`, "text/html");
-    const root = parsed.body.firstElementChild;
-    if (!root || !root.querySelector("[data-rte-page-break], [data-page-break]")) {
-      result.push(block);
-      continue;
+    let segments: Array<string | { break: true }>;
+    if (typeof DOMParser === "undefined") {
+      segments = [];
+      const marker = /<(?:div|hr)\b[^>]*(?:data-rte-page-break|data-page-break)[^>]*>(?:\s*<\/div>)?/gi;
+      let cursor = 0;
+      let match: RegExpExecArray | null;
+      while ((match = marker.exec(block.html))) {
+        if (match.index > cursor) segments.push(block.html.slice(cursor, match.index));
+        segments.push({ break: true });
+        cursor = marker.lastIndex;
+      }
+      if (cursor < block.html.length) segments.push(block.html.slice(cursor));
+    } else {
+      const parsed = new DOMParser().parseFromString(`<div>${block.html}</div>`, "text/html");
+      const root = parsed.body.firstElementChild;
+      if (!root || !root.querySelector("[data-rte-page-break], [data-page-break]")) {
+        result.push(block);
+        continue;
+      }
+      segments = [];
+      for (const child of Array.from(root.childNodes)) {
+        if (isBreakElement(child)) {
+          segments.push({ break: true });
+        } else if (child instanceof Element) {
+          segments.push(child.outerHTML);
+        } else if (child.textContent) {
+          segments.push(child.textContent);
+        }
+      }
     }
     let buffer = "";
     const flush = () => {
@@ -46,14 +76,12 @@ export function splitRichTextPageBreaks(blocks: ResolvedBlock[]): ResolvedBlock[
       if (!html) return;
       result.push({ ...block, html });
     };
-    for (const child of Array.from(root.childNodes)) {
-      if (isBreakElement(child)) {
+    for (const segment of segments) {
+      if (typeof segment !== "string") {
         flush();
         result.push({ type: "pageBreak" });
-      } else if (child instanceof Element) {
-        buffer += child.outerHTML;
-      } else if (child.textContent) {
-        buffer += child.textContent;
+      } else {
+        buffer += segment;
       }
     }
     flush();
@@ -68,6 +96,9 @@ export interface PaginatedDocumentProps {
   /** Show paper frame and shadow. */
   chrome?: boolean;
   style?: CSSProperties;
+  /** Render configured page header/footer marks over each sheet. */
+  headerFooter?: HeaderFooterConfig | null;
+  headerFooterRenderInfo?: HeaderFooterRenderInfo;
 }
 
 /**
@@ -80,6 +111,8 @@ export function PaginatedDocument({
   className,
   chrome = true,
   style,
+  headerFooter,
+  headerFooterRenderInfo,
 }: PaginatedDocumentProps) {
   const measureRef = useRef<HTMLDivElement>(null);
   const expanded = useMemo(() => splitRichTextPageBreaks(blocks), [blocks]);
@@ -167,6 +200,32 @@ export function PaginatedDocument({
 
   const height = paperDimensions(page).height;
   const renderedPages = pages.length > 0 ? pages : [[]];
+  const normalizedHeaderFooter = useMemo(
+    () => (headerFooter ? normalizeHeaderFooter(headerFooter) : null),
+    [headerFooter],
+  );
+  const headerFooterGeometry = useMemo(() => {
+    const dimensions = paperDimensions(page);
+    return {
+      top: 0,
+      width: mmToPx(dimensions.width),
+      height: mmToPx(dimensions.height),
+      marginTop: mmToPx(page.margins.top),
+      marginRight: mmToPx(page.margins.right),
+      marginBottom: mmToPx(page.margins.bottom),
+      marginLeft: mmToPx(page.margins.left),
+    };
+  }, [page]);
+  const resolvedHeaderFooterInfo: HeaderFooterRenderInfo = headerFooterRenderInfo ?? {
+    totalPages: renderedPages.length,
+    info: {
+      author: "Administrator",
+      fileName: "Template.docx",
+      filePath: "/app/templates",
+      title: "Template",
+    },
+    styleRef: "Judul bab",
+  };
 
   return (
     <div className={cn("paginated-document flex w-full flex-col items-center gap-4", className)}>
@@ -185,6 +244,19 @@ export function PaginatedDocument({
           chrome={chrome}
           className="paginated-sheet"
           style={{ minHeight: `${height}mm`, ...style }}
+          overlay={
+            normalizedHeaderFooter ? (
+              <HeaderFooterSheetMarks
+                config={normalizedHeaderFooter}
+                pageIndex={pageIndex}
+                pageCount={Math.max(1, renderedPages.length)}
+                geometry={headerFooterGeometry}
+                renderInfo={resolvedHeaderFooterInfo}
+                fontFamily={`'${page.fontFamily}', serif`}
+                fontSize={`${Math.max(8, page.fontSize - 2)}pt`}
+              />
+            ) : undefined
+          }
         />
       ))}
     </div>

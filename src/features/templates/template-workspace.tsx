@@ -6,9 +6,11 @@ import {
   Clock,
   Copy,
   Download,
+  FileDown,
   FilePlus2,
   Files,
   MoreHorizontal,
+  Printer,
   Save,
   SlidersHorizontal,
   Trash2,
@@ -22,7 +24,7 @@ import {
   componentPreviewHtml,
 } from "@/lib/documents/blocks";
 import { htmlToBlocks } from "@/lib/documents/rich-text-blocks";
-import { formatDateTime, formatRelative } from "@/lib/utils";
+import { downloadBlob, formatDateTime, formatRelative } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, ConfirmDialog } from "@/components/ui/dialog";
@@ -122,6 +124,7 @@ export function TemplateWorkspace({
   const [editorKey, setEditorKey] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [exportingDocx, setExportingDocx] = useState(false);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -310,6 +313,43 @@ export function TemplateWorkspace({
     router.push(href);
   };
 
+  const canExport = () => {
+    if (!dirty) return true;
+    toast.error("Perubahan belum disimpan", "Klik Simpan sebelum mengekspor template.");
+    return false;
+  };
+
+  const exportDocx = async () => {
+    if (!canExport()) return;
+    setExportingDocx(true);
+    try {
+      const response = await fetch(`/api/templates/${template.id}/export?format=docx`);
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as { error?: string };
+        toast.error(payload.error ?? "Gagal membuat DOCX.");
+        return;
+      }
+      const blob = await response.blob();
+      const baseName =
+        (name || "template")
+          .replace(/[\\/:*?"<>|]+/g, "-")
+          .replace(/\s+/g, "-")
+          .replace(/-+/g, "-")
+          .replace(/^-|-$/g, "") || "template";
+      downloadBlob(blob, `${baseName}.docx`);
+      toast.success("DOCX diunduh", "Buka di Word untuk penyesuaian akhir.");
+    } catch {
+      toast.error("Koneksi gagal", "Periksa jaringan lalu coba lagi.");
+    } finally {
+      setExportingDocx(false);
+    }
+  };
+
+  const exportPdf = () => {
+    if (!canExport()) return;
+    window.open(`/print/templates/${template.id}?print=1`, "_blank", "noopener");
+  };
+
   return (
     <div className="flex h-[calc(100vh-56px)] min-h-0 flex-col">
       <PageHeader
@@ -334,6 +374,20 @@ export function TemplateWorkspace({
             <Button size="sm" variant="ghost" onClick={() => setSettingsOpen(true)} disabled={!canEdit}>
               <SlidersHorizontal className="h-3.5 w-3.5" />
               Pengaturan
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={exportDocx}
+              loading={exportingDocx}
+              disabled={exportingDocx}
+            >
+              <FileDown className="h-3.5 w-3.5" />
+              Export DOCX
+            </Button>
+            <Button size="sm" variant="ghost" onClick={exportPdf} disabled={exportingDocx}>
+              <Printer className="h-3.5 w-3.5" />
+              Export PDF
             </Button>
             <Button size="sm" variant="primary" onClick={save} loading={saving} disabled={!canEdit}>
               <Save className="h-3.5 w-3.5" />

@@ -4,6 +4,7 @@ import {
   BorderStyle,
   HeadingLevel,
   PageBreak,
+  PageNumber,
   Paragraph,
   Table,
   TableCell,
@@ -285,27 +286,68 @@ interface InlineState {
   font?: string;
 }
 
+export interface RichTextDocxOptions {
+  fields?: Record<string, "page" | "totalPages" | "sectionPages">;
+}
+
+function pushTextRuns(
+  text: string,
+  state: InlineState,
+  page: PageConfig,
+  output: TextRun[],
+  options?: RichTextDocxOptions,
+): void {
+  const runStyle = {
+    bold: state.bold,
+    italics: state.italics,
+    underline: state.underline ? { type: UnderlineType.SINGLE } : undefined,
+    strike: state.strike,
+    color: state.color,
+    font: state.font ?? page.fontFamily,
+    size: Math.round((state.size ?? page.fontSize) * 2),
+  };
+  const fields = options?.fields;
+  if (!fields) {
+    output.push(new TextRun({ ...runStyle, text }));
+    return;
+  }
+  const pattern = new RegExp(`\\{(${Object.keys(fields).join("|")})\\}`, "g");
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text))) {
+    if (match.index > cursor) {
+      output.push(new TextRun({ ...runStyle, text: text.slice(cursor, match.index) }));
+    }
+    const kind = fields[match[1] ?? ""];
+    if (kind) {
+      const child =
+        kind === "page"
+          ? PageNumber.CURRENT
+          : kind === "sectionPages"
+            ? PageNumber.TOTAL_PAGES_IN_SECTION
+            : PageNumber.TOTAL_PAGES;
+      output.push(new TextRun({ ...runStyle, children: [child] }));
+    } else {
+      output.push(new TextRun({ ...runStyle, text: match[0] }));
+    }
+    cursor = pattern.lastIndex;
+  }
+  if (cursor < text.length) {
+    output.push(new TextRun({ ...runStyle, text: text.slice(cursor) }));
+  }
+}
+
 function collectInline(
   node: HtmlNode,
   page: PageConfig,
   state: InlineState,
   output: TextRun[],
+  options?: RichTextDocxOptions,
 ): void {
   if (node.tag === null) {
     const text = node.text ?? "";
     if (!text) return;
-    output.push(
-      new TextRun({
-        text,
-        bold: state.bold,
-        italics: state.italics,
-        underline: state.underline ? { type: UnderlineType.SINGLE } : undefined,
-        strike: state.strike,
-        color: state.color,
-        font: state.font ?? page.fontFamily,
-        size: Math.round((state.size ?? page.fontSize) * 2),
-      }),
-    );
+    pushTextRuns(text, state, page, output, options);
     return;
   }
   if (node.tag === "br") {
@@ -314,7 +356,7 @@ function collectInline(
   }
   if (node.tag === "img") {
     const alt = node.attrs.alt?.trim();
-    if (alt) collectInline({ tag: null, attrs: {}, children: [], text: alt }, page, state, output);
+    if (alt) collectInline({ tag: null, attrs: {}, children: [], text: alt }, page, state, output, options);
     return;
   }
   if (VOID_TAGS.has(node.tag)) return;
@@ -353,12 +395,16 @@ function collectInline(
   if (decoration.includes("underline")) patch.underline = true;
   if (decoration.includes("line-through")) patch.strike = true;
   if (Object.keys(patch).length > 0) next = { ...state, ...patch };
-  for (const child of node.children) collectInline(child, page, next, output);
+  for (const child of node.children) collectInline(child, page, next, output, options);
 }
 
-function inlineRuns(nodes: HtmlNode[], page: PageConfig): TextRun[] {
+function inlineRuns(
+  nodes: HtmlNode[],
+  page: PageConfig,
+  options?: RichTextDocxOptions,
+): TextRun[] {
   const runs: TextRun[] = [];
-  for (const node of nodes) collectInline(node, page, {}, runs);
+  for (const node of nodes) collectInline(node, page, {}, runs, options);
   return runs;
 }
 
@@ -410,6 +456,7 @@ function convertList(
   page: PageConfig,
   indentLeft: number,
   output: DocxBlock[],
+  options?: RichTextDocxOptions,
 ): void {
   const ordered = node.tag === "ol";
   const items = node.children.filter((child) => child.tag === "li");
@@ -451,10 +498,10 @@ function convertList(
       }
       for (const child of chunk) {
         if (isBlockTag(child.tag)) {
-          const inner = inlineRuns(child.children, page);
+          const inner = inlineRuns(child.children, page, options);
           if (inner.length > 0) runs.push(...inner);
         } else {
-          collectInline(child, page, {}, runs);
+          collectInline(child, page, {}, runs, options);
         }
       }
       output.push(
@@ -468,12 +515,12 @@ function convertList(
     });
 
     for (const child of nested) {
-      convertList(child, page, indentLeft + 360, output);
+      convertList(child, page, indentLeft + 360, output, options);
     }
   }
 }
 
-function convertTable(node: HtmlNode, page: PageConfig): Table {
+function convertTable(node: HtmlNode, page: PageConfig, options?: RichTextDocxOptions): Table {
   const rows: HtmlNode[] = [];
   const collectRows = (current: HtmlNode) => {
     for (const child of current.children) {
@@ -492,7 +539,7 @@ function convertTable(node: HtmlNode, page: PageConfig): Table {
       tableHeader: isHeader,
       cantSplit: true,
       children: cells.map((cell) => {
-        const children = convertBlocks(cell.children, page, 0);
+        const children = convertBlocks(cell.children, page, 0, options);
         if (children.length === 0) {
           children.push(baseParagraph(page, { children: [] }));
         }
@@ -519,14 +566,21 @@ function convertTable(node: HtmlNode, page: PageConfig): Table {
   });
 }
 
-function convertBlocks(nodes: HtmlNode[], page: PageConfig, indentLeft = 0): DocxBlock[] {
+function convertBlocks(
+  nodes: HtmlNode[],
+  page: PageConfig,
+  indentLeft = 0,
+  options?: RichTextDocxOptions,
+): DocxBlock[] {
   const output: DocxBlock[] = [];
   let inlineBuffer: HtmlNode[] = [];
 
   const flushInline = () => {
     if (inlineBuffer.length === 0) return;
     if (hasInlineContent(inlineBuffer)) {
-      output.push(baseParagraph(page, { children: inlineRuns(inlineBuffer, page), indentLeft }));
+      output.push(
+        baseParagraph(page, { children: inlineRuns(inlineBuffer, page, options), indentLeft }),
+      );
     }
     inlineBuffer = [];
   };
@@ -560,7 +614,7 @@ function convertBlocks(nodes: HtmlNode[], page: PageConfig, indentLeft = 0): Doc
     flushInline();
     const heading = HEADING_LEVELS[node.tag];
     if (node.tag === "p" || heading) {
-      const children = inlineRuns(node.children, page);
+      const children = inlineRuns(node.children, page, options);
       output.push(
         baseParagraph(page, {
           children,
@@ -574,15 +628,15 @@ function convertBlocks(nodes: HtmlNode[], page: PageConfig, indentLeft = 0): Doc
       continue;
     }
     if (node.tag === "ul" || node.tag === "ol") {
-      convertList(node, page, indentLeft, output);
+      convertList(node, page, indentLeft, output, options);
       continue;
     }
     if (node.tag === "table") {
-      output.push(convertTable(node, page));
+      output.push(convertTable(node, page, options));
       continue;
     }
     if (node.tag === "blockquote") {
-      const inner = convertBlocks(node.children, page, indentLeft + 360);
+      const inner = convertBlocks(node.children, page, indentLeft + 360, options);
       output.push(...inner);
       continue;
     }
@@ -605,16 +659,16 @@ function convertBlocks(nodes: HtmlNode[], page: PageConfig, indentLeft = 0): Doc
       continue;
     }
     if (node.tag === "li") {
-      const runs = inlineRuns(node.children, page);
+      const runs = inlineRuns(node.children, page, options);
       output.push(baseParagraph(page, { children: runs, alignment: alignmentOf(node), indentLeft }));
       continue;
     }
     // Generic containers (div, section, article, ...): recurse when they
     // contain block children, otherwise treat as a paragraph of inline text.
     if (node.children.some((child) => isBlockTag(child.tag))) {
-      output.push(...convertBlocks(node.children, page, indentLeft));
+      output.push(...convertBlocks(node.children, page, indentLeft, options));
     } else if (hasInlineContent(node.children)) {
-      const runs = inlineRuns(node.children, page);
+      const runs = inlineRuns(node.children, page, options);
       output.push(baseParagraph(page, { children: runs, alignment: alignmentOf(node), indentLeft }));
     }
   }
@@ -623,9 +677,13 @@ function convertBlocks(nodes: HtmlNode[], page: PageConfig, indentLeft = 0): Doc
 }
 
 /** Converts resolved rich text HTML into DOCX paragraphs/tables, including page breaks. */
-export function richTextHtmlToDocx(html: string, page: PageConfig): DocxBlock[] {
+export function richTextHtmlToDocx(
+  html: string,
+  page: PageConfig,
+  options?: RichTextDocxOptions,
+): DocxBlock[] {
   if (!html.trim()) return [];
   const parsed = parseHtml(html);
-  const blocks = convertBlocks(parsed.children, page);
+  const blocks = convertBlocks(parsed.children, page, 0, options);
   return blocks.length > 0 ? blocks : [baseParagraph(page, { children: [] })];
 }

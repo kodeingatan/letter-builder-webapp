@@ -187,14 +187,23 @@ export interface DocumentViewProps {
   /** Show the paper frame and shadow (preview). Print views disable chrome. */
   chrome?: boolean;
   style?: CSSProperties;
+  /** Optional page overlay (for example header/footer marks) positioned over the sheet. */
+  overlay?: ReactNode;
 }
 
-export function DocumentView({ blocks, page, className, chrome = true, style }: DocumentViewProps) {
+export function DocumentView({
+  blocks,
+  page,
+  className,
+  chrome = true,
+  style,
+  overlay,
+}: DocumentViewProps) {
   const { width, height } = paperDimensions(page);
 
   return (
     <div
-      className={cn("doc-sheet doc-body mx-auto", className)}
+      className={cn("doc-sheet doc-body mx-auto", overlay ? "relative" : undefined, className)}
       style={
         {
           width: `${width}mm`,
@@ -218,6 +227,7 @@ export function DocumentView({ blocks, page, className, chrome = true, style }: 
           <p className="text-center text-[11px] text-neutral-400">Dokumen masih kosong.</p>
         ) : null}
       </div>
+      {overlay}
     </div>
   );
 }
