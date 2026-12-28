@@ -13,6 +13,7 @@ import {
   TextRun,
   UnderlineType,
   WidthType,
+  type ITableCellBorders,
 } from "docx";
 import type { PageConfig } from "@/lib/documents/types";
 
@@ -234,6 +235,92 @@ function normalizeColor(value: string | undefined): string | undefined {
     grey: "808080",
   };
   return named[trimmed];
+}
+
+const BORDER_SIDE_KEYS = ["top", "right", "bottom", "left"] as const;
+type BorderSideKey = (typeof BORDER_SIDE_KEYS)[number];
+
+function splitCssBoxValues(value: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let depth = 0;
+  for (const char of value.trim()) {
+    if (char === "(") depth += 1;
+    else if (char === ")") depth = Math.max(0, depth - 1);
+    if (/\s/.test(char) && depth === 0) {
+      if (current) {
+        parts.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += char;
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
+function expandBoxSides(value: string | undefined): Partial<Record<BorderSideKey, string>> {
+  if (!value) return {};
+  const parts = splitCssBoxValues(value);
+  if (parts.length === 0) return {};
+  const top = parts[0];
+  const right = parts[1] ?? top;
+  const bottom = parts[2] ?? top;
+  const left = parts[3] ?? right;
+  return { top, right, bottom, left };
+}
+
+function borderShorthandState(value: string | undefined): boolean | undefined {
+  if (!value) return undefined;
+  const lower = value.trim().toLowerCase();
+  if (!lower) return undefined;
+  if (lower === "none" || lower === "hidden" || /^0(?:px)?/.test(lower)) return false;
+  if (/(?:none|hidden)/.test(lower)) return false;
+  if (/(?:solid|dashed|dotted|double|groove|ridge|inset|outset)/.test(lower)) return true;
+  return undefined;
+}
+
+function cellBordersFromStyle(style: Record<string, string>): ITableCellBorders | undefined {
+  if (Object.keys(style).length === 0) return undefined;
+  const styles = expandBoxSides(style["border-style"]);
+  const widths = expandBoxSides(style["border-width"]);
+  const colors = expandBoxSides(style["border-color"]);
+  const shorthand = borderShorthandState(style.border);
+  const result: Partial<
+    Record<BorderSideKey, { style: (typeof BorderStyle)[keyof typeof BorderStyle]; size: number; color: string }>
+  > = {};
+
+  for (const side of BORDER_SIDE_KEYS) {
+    const sideShorthand =
+      style[`border-${side}`] !== undefined
+        ? borderShorthandState(style[`border-${side}`])
+        : undefined;
+    const sideStyle = (style[`border-${side}-style`] ?? styles[side])?.toLowerCase();
+    const sideWidth = style[`border-${side}-width`] ?? widths[side];
+    let on: boolean | undefined = sideShorthand ?? shorthand;
+    if (on === undefined && sideStyle) {
+      on = sideStyle !== "none" && sideStyle !== "hidden";
+      if (on && sideWidth && /^0(?:px)?$/.test(sideWidth.trim().toLowerCase())) on = false;
+    }
+    if (on === undefined) continue;
+    if (on) {
+      const colorValue = style[`border-${side}-color`] ?? colors[side];
+      const color = colorValue ? normalizeColor(colorValue) : undefined;
+      result[side] = {
+        style: BorderStyle.SINGLE,
+        size: 4,
+        color: color ?? "3F3F3F",
+      };
+    } else {
+      result[side] = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
+    }
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+function cellBordersFor(node: HtmlNode): ITableCellBorders | undefined {
+  return cellBordersFromStyle(parseStyle(node.attrs.style));
 }
 
 function fontSizePt(value: string | undefined): number | undefined {
@@ -543,9 +630,11 @@ function convertTable(node: HtmlNode, page: PageConfig, options?: RichTextDocxOp
         if (children.length === 0) {
           children.push(baseParagraph(page, { children: [] }));
         }
+        const borders = cellBordersFor(cell);
         return new TableCell({
           children,
           shading: isHeader || cell.tag === "th" ? { fill: "F2F2F2" } : undefined,
+          ...(borders ? { borders } : {}),
         });
       }),
     });

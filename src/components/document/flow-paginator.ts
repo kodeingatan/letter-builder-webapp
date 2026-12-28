@@ -62,6 +62,7 @@ function removeTrailingBreaks(element: Element): void {
 }
 
 function hasRenderableContent(element: Element): boolean {
+  if (element.matches("img, table, svg, video, canvas, iframe, input, hr")) return true;
   if (element.querySelector("img, table, svg, video, canvas, iframe, input, hr")) return true;
   return Boolean(element.textContent?.trim());
 }

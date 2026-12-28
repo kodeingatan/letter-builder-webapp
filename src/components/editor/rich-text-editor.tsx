@@ -17,7 +17,7 @@ import { TextAlign } from "@tiptap/extension-text-align";
 import { Highlight } from "@tiptap/extension-highlight";
 import { FontFamily, FontSize, TextStyle } from "@tiptap/extension-text-style";
 import { Color } from "@tiptap/extension-color";
-import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
+import { Table, TableRow } from "@tiptap/extension-table";
 import { Image as TiptapImage } from "@tiptap/extension-image";
 import { mergeAttributes, Node as TiptapNode, type Editor } from "@tiptap/core";
 import {
@@ -82,6 +82,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  BorderedTableCell,
+  BorderedTableHeader,
+  applyTableBorderAction,
+  type TableBorderAction,
+} from "./table-borders";
 import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
 import { renderRichText } from "@/lib/documents/engine";
 import {
@@ -251,7 +257,60 @@ type ToolbarTab =
   | "layout"
   | "headerFooter"
   | "render";
-type ToolbarMenu = "table" | "image" | "component" | "data" | "loop" | "headerFooter";
+type ToolbarMenu = "table" | "image" | "component" | "data" | "loop" | "headerFooter" | "border";
+
+const TABLE_BORDER_OPTIONS: Array<{
+  action: TableBorderAction;
+  label: string;
+  dividerBefore?: boolean;
+}> = [
+  { action: "bottom", label: "Bottom Border" },
+  { action: "top", label: "Top Border" },
+  { action: "left", label: "Left Border" },
+  { action: "right", label: "Right Border" },
+  { action: "none", label: "No Border", dividerBefore: true },
+  { action: "all", label: "All Borders" },
+  { action: "outside", label: "Outside Borders" },
+  { action: "inside", label: "Inside Borders", dividerBefore: true },
+  { action: "insideHorizontal", label: "Inside Horizontal Border" },
+  { action: "insideVertical", label: "Inside Vertical Border" },
+];
+
+function BorderActionIcon({ action }: { action: TableBorderAction }) {
+  const common = {
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.4,
+    strokeLinecap: "round" as const,
+  };
+  return (
+    <svg viewBox="0 0 16 16" className="h-4 w-4 shrink-0" aria-hidden="true">
+      {action === "bottom" ? <line x1="2" y1="14" x2="14" y2="14" {...common} /> : null}
+      {action === "top" ? <line x1="2" y1="2" x2="14" y2="2" {...common} /> : null}
+      {action === "left" ? <line x1="2" y1="2" x2="2" y2="14" {...common} /> : null}
+      {action === "right" ? <line x1="14" y1="2" x2="14" y2="14" {...common} /> : null}
+      {action === "none" ? (
+        <rect x="2" y="2" width="12" height="12" rx="1" strokeDasharray="2 2" opacity="0.4" {...common} />
+      ) : null}
+      {action === "all" ? (
+        <>
+          <rect x="2" y="2" width="12" height="12" rx="1" {...common} />
+          <line x1="8" y1="2" x2="8" y2="14" {...common} />
+          <line x1="2" y1="8" x2="14" y2="8" {...common} />
+        </>
+      ) : null}
+      {action === "outside" ? <rect x="2" y="2" width="12" height="12" rx="1" {...common} /> : null}
+      {action === "inside" ? (
+        <>
+          <line x1="8" y1="2" x2="8" y2="14" {...common} />
+          <line x1="2" y1="8" x2="14" y2="8" {...common} />
+        </>
+      ) : null}
+      {action === "insideHorizontal" ? <line x1="2" y1="8" x2="14" y2="8" {...common} /> : null}
+      {action === "insideVertical" ? <line x1="8" y1="2" x2="8" y2="14" {...common} /> : null}
+    </svg>
+  );
+}
 
 interface WrapSelection {
   from: number;
@@ -760,6 +819,7 @@ export function RichTextEditor({
   const linkBoxRef = useRef<HTMLDivElement>(null);
   const layoutSettingsRef = useRef<HTMLDivElement>(null);
   const tableAnchorRef = useRef<HTMLDivElement>(null);
+  const borderAnchorRef = useRef<HTMLDivElement>(null);
   const imageAnchorRef = useRef<HTMLDivElement>(null);
   const componentAnchorRef = useRef<HTMLDivElement>(null);
   const dataAnchorRef = useRef<HTMLDivElement>(null);
@@ -1066,8 +1126,8 @@ export function RichTextEditor({
         allowTableNodeSelection: true,
       }),
       TableRow,
-      TableHeader,
-      TableCell,
+      BorderedTableHeader,
+      BorderedTableCell,
       ResizableImage.configure({ allowBase64: true }),
       ComponentPlaceholder.configure({
         previews: componentPreviewsRef.current,
@@ -1184,7 +1244,8 @@ export function RichTextEditor({
       // Ignore the initial update Tiptap emits while mounting content,
       // so opening a record is not marked as changed.
       if (!readyRef.current) return;
-      onChange(current.isEmpty ? "" : current.getHTML());
+      const isEmptyDoc = current.isEmpty && !current.view.dom.querySelector("table");
+      onChange(isEmptyDoc ? "" : current.getHTML());
       setConnectionEntries(collectConnectionUsage(current, variableStore));
     },
   });
@@ -1219,8 +1280,8 @@ export function RichTextEditor({
         allowTableNodeSelection: true,
       }),
       TableRow,
-      TableHeader,
-      TableCell,
+      BorderedTableHeader,
+      BorderedTableCell,
       ResizableImage.configure({ allowBase64: true }),
       Placeholder.configure({ placeholder: "Tulis header atau footer..." }),
     ],
@@ -2451,13 +2512,15 @@ export function RichTextEditor({
     const anchor =
       menu === "table"
         ? tableAnchorRef.current
-        : menu === "image"
-          ? imageAnchorRef.current
-          : menu === "component"
-            ? componentAnchorRef.current
-            : menu === "loop"
-              ? loopAnchorRef.current
-              : dataAnchorRef.current;
+        : menu === "border"
+          ? borderAnchorRef.current
+          : menu === "image"
+            ? imageAnchorRef.current
+            : menu === "component"
+              ? componentAnchorRef.current
+              : menu === "loop"
+                ? loopAnchorRef.current
+                : dataAnchorRef.current;
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
     const viewportWidth = window.innerWidth;
@@ -2466,13 +2529,15 @@ export function RichTextEditor({
     const estimatedHeight =
       menu === "table"
         ? 270
-        : menu === "image"
-          ? 215
-          : menu === "component"
-            ? 300
-            : menu === "loop"
-              ? 430
-              : 430;
+        : menu === "border"
+          ? 340
+          : menu === "image"
+            ? 215
+            : menu === "component"
+              ? 300
+              : menu === "loop"
+                ? 430
+                : 430;
     const below = rect.bottom + 4;
     const top =
       below + estimatedHeight > viewportHeight - 8 &&
@@ -2489,6 +2554,14 @@ export function RichTextEditor({
       return;
     }
     openMenuAt("table");
+  };
+
+  const toggleBorderMenu = () => {
+    if (openMenu === "border") {
+      setOpenMenu(null);
+      return;
+    }
+    openMenuAt("border");
   };
 
   const toggleImageMenu = () => {
@@ -4320,6 +4393,53 @@ export function RichTextEditor({
                 >
                   Auto
                 </button>
+              </div>
+
+              <ToolbarDivider />
+
+              <div ref={borderAnchorRef} className="relative">
+                <ToolButton
+                  title="Border tabel"
+                  active={openMenu === "border"}
+                  disabled={!activeEditor}
+                  onClick={toggleBorderMenu}
+                >
+                  <Table2 className="h-3.5 w-3.5" />
+                  <span className="text-[11px]">Border</span>
+                  <ChevronDown className="h-3 w-3 opacity-60" />
+                </ToolButton>
+                {openMenu === "border" && typeof document !== "undefined"
+                  ? createPortal(
+                      <div
+                        ref={popoverRef}
+                        style={popoverStyle}
+                        className="animate-fade fixed max-h-[70vh] w-[15.5rem] overflow-y-auto rounded-[6px] border border-line bg-canvas p-1.5 shadow-float"
+                      >
+                        <p className="px-1.5 pt-0.5 pb-1 text-[10.5px] font-medium tracking-wide text-faint uppercase">
+                          Border tabel
+                        </p>
+                        {TABLE_BORDER_OPTIONS.map((option) => (
+                          <div key={option.action}>
+                            {option.dividerBefore ? <div className="my-1 h-px bg-line" /> : null}
+                            <button
+                              type="button"
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => {
+                                if (!activeEditor) return;
+                                applyTableBorderAction(activeEditor, option.action);
+                                setOpenMenu(null);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-[4px] px-1.5 py-1.5 text-left text-[11.5px] text-ink transition-colors hover:bg-warm"
+                            >
+                              <BorderActionIcon action={option.action} />
+                              <span className="truncate">{option.label}</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>,
+                      document.body,
+                    )
+                  : null}
               </div>
 
               <ToolbarDivider />
