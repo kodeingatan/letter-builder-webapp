@@ -36,3 +36,7 @@ export const administrasiInputSchema = z.object({
   fields: z.array(letterFieldSchema).max(20).default([]),
   steps: z.array(administrasiStepSchema).min(1, "Minimal satu step diperlukan.").max(20),
 });
+
+export const bulkDeleteAdministrasiSchema = z.object({
+  ids: z.array(z.string().trim().min(1)).min(1).max(100),
+});

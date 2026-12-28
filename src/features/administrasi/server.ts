@@ -163,6 +163,39 @@ export function deleteAdministrasi(id: string): void {
   getDb().prepare("DELETE FROM administrasi WHERE id = ?").run(id);
 }
 
+export function deleteAdministrasiMany(ids: string[]): number {
+  const uniqueIds = Array.from(new Set(ids));
+  if (uniqueIds.length === 0) return 0;
+
+  const db = getDb();
+  const placeholders = uniqueIds.map(() => "?").join(",");
+  const rows = db
+    .prepare(
+      `SELECT a.id, a.name,
+        (SELECT COUNT(*) FROM surat x WHERE x.administrasi_id = a.id) AS letter_count
+       FROM administrasi a
+       WHERE a.id IN (${placeholders})`,
+    )
+    .all(...uniqueIds) as Array<{ id: string; name: string; letter_count: number }>;
+
+  if (rows.length === 0) return 0;
+  const blocked = rows.filter((row) => row.letter_count > 0);
+  if (blocked.length > 0) {
+    const names = blocked.map((row) => `"${row.name}"`).join(", ");
+    throw new ApiError(
+      409,
+      `${names} memiliki surat terkait. Hapus surat terlebih dahulu melalui halaman Surat.`,
+    );
+  }
+
+  const removeAll = db.transaction(() => {
+    const remove = db.prepare("DELETE FROM administrasi WHERE id = ?");
+    for (const row of rows) remove.run(row.id);
+  });
+  removeAll();
+  return rows.length;
+}
+
 export function duplicateAdministrasi(id: string): AdminstrasiDetail {
   const existing = getAdministrasi(id);
   if (!existing) throw new ApiError(404, "Administrasi tidak ditemukan.");

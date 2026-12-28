@@ -3,12 +3,12 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FileText, Trash2 } from "lucide-react";
-import { formatRelative } from "@/lib/utils";
+import { Check, FileText, Trash2 } from "lucide-react";
+import { cn, formatRelative } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
-import { Checkbox } from "@/components/ui/input";
+import { SelectionCheckbox } from "@/components/ui/selection-checkbox";
 import { EmptyState, PageHeader } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { NewTemplateButton } from "@/features/templates/new-template-button";
@@ -42,6 +42,7 @@ export function TemplatesIndex({
   const selectedIds = Array.from(selected);
   const allSelected =
     selectableIds.length > 0 && selectableIds.every((id) => selected.has(id));
+  const someSelected = selectedIds.length > 0 && !allSelected;
 
   const toggleSelected = (id: string) => {
     setSelected((current) => {
@@ -104,55 +105,81 @@ export function TemplatesIndex({
         ) : (
           <div className="flex flex-col gap-3">
             {canDelete ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="inline-flex items-center gap-1.5 text-[12px] text-muted">
-                  <Checkbox
-                    checked={allSelected}
-                    onChange={toggleAll}
-                    disabled={selectableIds.length === 0}
-                    aria-label="Pilih semua template yang belum dipakai"
-                  />
-                  Pilih semua ({selectableIds.length})
-                </label>
+              <div
+                className={cn(
+                  "flex flex-wrap items-center gap-2 rounded-[10px] border px-3 py-2 transition-colors",
+                  selectedIds.length > 0
+                    ? "border-brand/30 bg-brand-soft/60"
+                    : "border-line bg-canvas",
+                )}
+              >
+                <SelectionCheckbox
+                  checked={allSelected}
+                  indeterminate={someSelected}
+                  disabled={selectableIds.length === 0}
+                  onChange={toggleAll}
+                  ariaLabel="Pilih semua template yang belum dipakai"
+                  className="py-0.5 text-[12px] font-medium text-ink"
+                  label={
+                    <>
+                      Pilih semua{" "}
+                      <span className="font-normal text-muted">({selectableIds.length})</span>
+                    </>
+                  }
+                />
                 {selectedIds.length > 0 ? (
                   <div className="ml-auto flex flex-wrap items-center gap-2 text-[12px]">
-                    <span className="font-medium text-ink">
-                      {selectedIds.length} template dipilih
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-brand/20 bg-canvas px-2.5 py-1 text-[11px] font-semibold text-brand">
+                      <Check className="h-3 w-3" strokeWidth={2.5} />
+                      {selectedIds.length} dipilih
                     </span>
-                    <Button
-                      size="xs"
-                      variant="danger"
-                      onClick={() => setDeleteOpen(true)}
-                    >
+                    <Button size="xs" variant="danger" onClick={() => setDeleteOpen(true)}>
                       <Trash2 className="h-3 w-3" />
-                      Hapus
+                      Hapus terpilih
                     </Button>
                     <Button size="xs" variant="ghost" onClick={() => setSelected(new Set())}>
                       Bersihkan
                     </Button>
                   </div>
-                ) : null}
+                ) : (
+                  <span className="ml-auto text-[11px] text-faint">
+                    {selectableIds.length === 0
+                      ? "Semua template sedang dipakai."
+                      : "Pilih template untuk menghapus sekaligus."}
+                  </span>
+                )}
               </div>
             ) : null}
 
             <div className="grid gap-px overflow-hidden rounded-[10px] border border-line bg-line sm:grid-cols-2 xl:grid-cols-3">
               {templates.map((template) => {
                 const used = template.usageCount > 0;
+                const isSelected = selected.has(template.id);
                 return (
                   <div
                     key={template.id}
-                    className="group relative flex flex-col gap-3 bg-canvas p-4 transition-colors hover:bg-warm/40"
+                    className={cn(
+                      "group relative flex flex-col gap-3 bg-canvas p-4 transition-[background-color,box-shadow] duration-150 hover:bg-warm/40",
+                      isSelected &&
+                        "bg-brand-soft/50 ring-1 ring-inset ring-brand/45 hover:bg-brand-soft/60",
+                    )}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2">
                         {canDelete ? (
-                          <Checkbox
-                            checked={selected.has(template.id)}
+                          <SelectionCheckbox
+                            checked={isSelected}
                             disabled={used}
                             onChange={() => toggleSelected(template.id)}
-                            aria-label={`Pilih template ${template.name}`}
-                            title={used ? "Template yang dipakai administrasi tidak dapat dihapus" : undefined}
-                            className="relative z-10 disabled:cursor-not-allowed disabled:opacity-40"
+                            ariaLabel={`Pilih template ${template.name}`}
+                            title={
+                              used
+                                ? "Template yang dipakai administrasi tidak dapat dihapus"
+                                : isSelected
+                                  ? "Batalkan pilihan"
+                                  : "Pilih template"
+                            }
+                            className="relative z-10"
                           />
                         ) : null}
                         <span className="flex h-8 w-8 items-center justify-center rounded-[6px] border border-line bg-warm text-muted">
