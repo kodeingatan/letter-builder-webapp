@@ -53,7 +53,7 @@ export const DEFAULT_HEADER_FOOTER_INFO: HeaderFooterInfo = {
 };
 
 const HF_CONTENT_CLASS =
-  "text-ink outline-none [&_p]:my-0 [&_ul]:my-0 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:my-0 [&_ol]:list-decimal [&_ol]:pl-4 [&_a]:text-brand [&_a]:underline [&_img]:max-h-12 [&_img]:w-auto [&_img]:object-contain [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-line [&_td]:px-1 [&_th]:border [&_th]:border-line [&_th]:px-1";
+  "rte-content text-ink outline-none [&_p]:my-0 [&_ul]:my-0 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:my-0 [&_ol]:list-decimal [&_ol]:pl-4 [&_a]:text-brand [&_a]:underline [&_img]:max-h-12 [&_img]:w-auto [&_img]:object-contain [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-line [&_td]:px-1 [&_th]:border [&_th]:border-line [&_th]:px-1 [&_td]:align-top [&_th]:align-top";
 
 function escapeHtml(value: string): string {
   return value
@@ -64,7 +64,10 @@ function escapeHtml(value: string): string {
 }
 
 function htmlHasContent(html: string): boolean {
-  if (/<img/i.test(html)) return true;
+  const lower = html.toLowerCase();
+  if (["<img", "<table", "<hr", "<svg", "<video", "<canvas", "<iframe", "<input"].some((tag) => lower.includes(tag))) {
+    return true;
+  }
   return html.replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ").trim().length > 0;
 }
 
@@ -547,6 +550,8 @@ export function HeaderFooterLayer({
     return (
       <div
         data-hf-editor={slot}
+        data-hf-measure={slot}
+        data-hf-measure-page={sheetIndex}
         className="pointer-events-auto rounded-[4px] border border-brand bg-white/95 px-2 py-1.5 shadow-float"
         style={{
           position: "absolute",
@@ -606,6 +611,8 @@ export function HeaderFooterLayer({
               <div
                 role="button"
                 tabIndex={-1}
+                data-hf-measure="header"
+                data-hf-measure-page={index}
                 title="Klik dua kali untuk mengedit header"
                 aria-label={`Area header halaman ${index + 1}`}
                 onDoubleClick={() => onStartEdit("header", variant, index)}
@@ -633,6 +640,8 @@ export function HeaderFooterLayer({
               <div
                 role="button"
                 tabIndex={-1}
+                data-hf-measure="footer"
+                data-hf-measure-page={index}
                 title="Klik dua kali untuk mengedit footer"
                 aria-label={`Area footer halaman ${index + 1}`}
                 onDoubleClick={() => onStartEdit("footer", variant, index)}

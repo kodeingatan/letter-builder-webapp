@@ -60,6 +60,7 @@ import {
   PanelLeft,
   PanelTop,
   Pilcrow,
+  Plus,
   Quote,
   Redo2,
   Repeat,
@@ -103,6 +104,7 @@ import {
 } from "./global-data";
 import type { EditorDataTable, TableFieldOption } from "./types";
 import { NodeSelection, TextSelection } from "@tiptap/pm/state";
+import { cellAround, TableMap } from "@tiptap/pm/tables";
 import { htmlToFlowEntries, paginateFlowEntries } from "@/components/document/flow-paginator";
 import {
   ActionMenu,
@@ -311,6 +313,7 @@ const PAPER_CONTENT_CLASS = `${CONTENT_TYPOGRAPHY} mx-auto h-auto w-full max-w-[
 const PAGE_EDITOR_CLASS = `${CONTENT_TYPOGRAPHY} rte-paginated-content outline-none`;
 
 const PAGE_GAP_PX = 36;
+const HF_CONTENT_GAP_PX = 10;
 
 function ToolButton({
   active,
@@ -678,6 +681,7 @@ export function RichTextEditor({
   const [imageUrl, setImageUrl] = useState("");
   const [imgWidthDraft, setImgWidthDraft] = useState("");
   const [imgHeightDraft, setImgHeightDraft] = useState("");
+  const [columnWidthDraft, setColumnWidthDraft] = useState("");
   const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [enableEditTarget, setEnableEditTarget] = useState<EnableEditPayload | null>(null);
   const [variableTabOpen, setVariableTabOpen] = useState(false);
@@ -719,6 +723,10 @@ export function RichTextEditor({
   const pendingHfInsertRef = useRef<string | null>(null);
   const [hfSyncNonce, setHfSyncNonce] = useState(0);
   const [pageCount, setPageCount] = useState(1);
+  const [hfInsets, setHfInsets] = useState<{ top: number[]; bottom: number[] }>({
+    top: [],
+    bottom: [],
+  });
   const [renderPages, setRenderPages] = useState<string[]>([]);
   const [loopPreviewHtml, setLoopPreviewHtml] = useState<string | null>(null);
   const [quickInsert, setQuickInsert] = useState<{ top: number; left: number } | null>(null);
@@ -784,6 +792,7 @@ export function RichTextEditor({
   const pageConfig = page ?? localPage;
   const paginatedMode = variant === "page" && (page !== undefined || allowLayout);
   const headerFooter = normalizeHeaderFooter(pageConfig.headerFooter);
+  const headerFooterKey = JSON.stringify(headerFooter);
   headerFooterRef.current = headerFooter;
   const hfInfo: HeaderFooterInfo = { ...DEFAULT_HEADER_FOOTER_INFO, ...documentInfo };
   const updateHeaderFooter = (patch: Partial<HeaderFooterConfig>) => {
@@ -973,10 +982,21 @@ export function RichTextEditor({
     Array.from({ length: Math.max(1, count) }, (_, index) =>
       pageSetupForPage(pageConfig, headerFooter, index),
     );
-  const pageGeometries: PageGeometry[] = buildPageGeometries(
+  const rawPageGeometries: PageGeometry[] = buildPageGeometries(
     pageSetupsFor(pageCount),
     PAGE_GAP_PX,
   );
+  const applyContentInsets = (geometries: PageGeometry[]): PageGeometry[] =>
+    geometries.map((item, index) => {
+      const topInset = hfInsets.top[Math.min(index, hfInsets.top.length - 1)] ?? 0;
+      const bottomInset = hfInsets.bottom[Math.min(index, hfInsets.bottom.length - 1)] ?? 0;
+      return {
+        ...item,
+        marginTop: Math.max(item.marginTop, topInset),
+        marginBottom: Math.max(item.marginBottom, bottomInset),
+      };
+    });
+  const pageGeometries: PageGeometry[] = applyContentInsets(rawPageGeometries);
   const baseGeometry = pageGeometries[0]!;
   const pageWidthPx = baseGeometry.width;
   const pageHeightPx = baseGeometry.height;
@@ -984,9 +1004,14 @@ export function RichTextEditor({
   const stageWidthPx = Math.max(...pageGeometries.map((item) => item.width));
   const lastGeometry = pageGeometries[pageGeometries.length - 1]!;
   const stageHeightPx = Math.max(baseGeometry.height, lastGeometry.top + lastGeometry.height);
-  const renderGeometries = buildPageGeometries(
-    pageSetupsFor(Math.max(pageCount, renderPages.length)),
-    PAGE_GAP_PX,
+  const hfMeasureLayoutKey = rawPageGeometries
+    .map(
+      (item) =>
+        `${item.width.toFixed(1)}:${item.marginLeft.toFixed(1)}:${item.marginRight.toFixed(1)}`,
+    )
+    .join("|");
+  const renderGeometries: PageGeometry[] = applyContentInsets(
+    buildPageGeometries(pageSetupsFor(Math.max(pageCount, renderPages.length)), PAGE_GAP_PX),
   );
   const renderWidthPx = Math.max(...renderGeometries.map((item) => item.width));
   const renderLastGeometry = renderGeometries[renderGeometries.length - 1]!;
@@ -1033,7 +1058,13 @@ export function RichTextEditor({
       Color,
       Highlight.configure({ multicolor: true }),
       TextAlign.configure({ types: ["heading", "paragraph"] }),
-      Table.configure({ resizable: true, lastColumnResizable: true }),
+      Table.configure({
+        resizable: true,
+        lastColumnResizable: true,
+        handleWidth: 10,
+        cellMinWidth: 36,
+        allowTableNodeSelection: true,
+      }),
       TableRow,
       TableHeader,
       TableCell,
@@ -1180,7 +1211,13 @@ export function RichTextEditor({
       Color,
       Highlight.configure({ multicolor: true }),
       TextAlign.configure({ types: ["heading", "paragraph"] }),
-      Table.configure({ resizable: true, lastColumnResizable: true }),
+      Table.configure({
+        resizable: true,
+        lastColumnResizable: true,
+        handleWidth: 10,
+        cellMinWidth: 36,
+        allowTableNodeSelection: true,
+      }),
       TableRow,
       TableHeader,
       TableCell,
@@ -1188,7 +1225,7 @@ export function RichTextEditor({
       Placeholder.configure({ placeholder: "Tulis header atau footer..." }),
     ],
     content: "",
-    editable: false,
+    editable: true,
     immediatelyRender: false,
     editorProps: {
       attributes: {
@@ -1306,6 +1343,21 @@ export function RichTextEditor({
         headerCell: current.isActive("tableHeader"),
         canMergeCells: current.can().mergeCells(),
         cellAlign,
+        columnWidth: (() => {
+          const $from = current.state.selection.$from;
+          for (let depth = $from.depth; depth > 0; depth -= 1) {
+            const node = $from.node(depth);
+            if (node.type.name !== "tableCell" && node.type.name !== "tableHeader") continue;
+            const raw = node.attrs.colwidth;
+            if (!Array.isArray(raw)) return null;
+            for (let index = raw.length - 1; index >= 0; index -= 1) {
+              const value = Number(raw[index]);
+              if (Number.isFinite(value) && value > 0) return Math.round(value);
+            }
+            return null;
+          }
+          return null;
+        })(),
         block: current.isActive("heading", { level: 1 })
           ? "h1"
           : current.isActive("heading", { level: 2 })
@@ -1901,6 +1953,85 @@ export function RichTextEditor({
     pageGeometryKey,
   ]);
 
+  // Reserve enough space for headers/footers so long content never overlaps
+  // the document body. Heights are measured from the rendered layer and fed
+  // back into pagination as extra top/bottom content insets.
+  useEffect(() => {
+    if (!paginatedMode) return;
+    let frame = 0;
+    let disposed = false;
+    const measure = () => {
+      if (disposed) return;
+      const viewport = viewportRef.current;
+      if (!viewport) return;
+      const nodes = viewport.querySelectorAll<HTMLElement>("[data-hf-measure]");
+      const heights: { top: number[]; bottom: number[] } = { top: [], bottom: [] };
+      let measured = 0;
+      nodes.forEach((node) => {
+        if (node.offsetParent === null) return;
+        const slot = node.dataset.hfMeasure;
+        if (slot !== "header" && slot !== "footer") return;
+        const pageIndex = Math.max(0, Number(node.dataset.hfMeasurePage) || 0);
+        const height = node.getBoundingClientRect().height / Math.max(0.1, zoomScale);
+        if (!Number.isFinite(height) || height <= 0) return;
+        heights[slot === "header" ? "top" : "bottom"][pageIndex] =
+          Math.ceil(height * 2) / 2;
+        measured += 1;
+      });
+      if (measured === 0) return;
+      const headerOffset = mmToPx(headerFooter.headerFromTop);
+      const footerOffset = mmToPx(headerFooter.footerFromBottom);
+      const count = Math.max(1, pageCount, heights.top.length, heights.bottom.length);
+      const top = Array.from({ length: count }, (_, index) => {
+        const height = heights.top[index];
+        return height ? headerOffset + height + HF_CONTENT_GAP_PX : 0;
+      });
+      const bottom = Array.from({ length: count }, (_, index) => {
+        const height = heights.bottom[index];
+        return height ? footerOffset + height + HF_CONTENT_GAP_PX : 0;
+      });
+      const same = (first: number[], second: number[]) =>
+        first.length === second.length &&
+        first.every((value, index) => Math.abs(value - second[index]) < 0.25);
+      setHfInsets((current) =>
+        same(current.top, top) && same(current.bottom, bottom)
+          ? current
+          : { top, bottom },
+      );
+    };
+    const schedule = () => {
+      if (disposed) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    };
+    schedule();
+    const viewport = viewportRef.current;
+    const observer = new ResizeObserver(schedule);
+    if (viewport) {
+      observer.observe(viewport);
+      viewport.querySelectorAll<HTMLElement>("[data-hf-measure]").forEach((node) => {
+        observer.observe(node);
+      });
+    }
+    window.addEventListener("resize", schedule);
+    document.fonts?.ready.then(schedule).catch(() => {});
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener("resize", schedule);
+    };
+  }, [
+    paginatedMode,
+    headerFooterKey,
+    hfEditing,
+    hfMeasureLayoutKey,
+    pageConfig.fontFamily,
+    pageConfig.fontSize,
+    pageCount,
+    zoomScale,
+  ]);
+
   // Hide a contextual tab when the selection no longer matches it.
   useEffect(() => {
     if (tab === "table" && !inTable) setTab("home");
@@ -1929,6 +2060,10 @@ export function RichTextEditor({
     setImgWidthDraft(state?.imageWidth != null ? String(state.imageWidth) : "");
     setImgHeightDraft(state?.imageHeight != null ? String(state.imageHeight) : "");
   }, [state?.imageWidth, state?.imageHeight, inImage]);
+
+  useEffect(() => {
+    setColumnWidthDraft(state?.columnWidth != null ? String(state.columnWidth) : "");
+  }, [state?.columnWidth, state?.selectionFrom]);
 
   // Close tool popovers on outside click, Escape, scroll or resize.
   useDismissOnOutside(Boolean(openMenu), () => setOpenMenu(null), [toolbarRef, popoverRef]);
@@ -1997,6 +2132,101 @@ export function RichTextEditor({
   const updateImage = (attrs: Record<string, unknown>) => {
     if (!activeEditor) return;
     activeEditor.chain().updateAttributes("image", attrs).run();
+  };
+
+  const updateActiveColumnWidth = (width: number | null) => {
+    if (!activeEditor) return;
+    const { state, view } = activeEditor;
+    const $cell = cellAround(state.selection.$from);
+    if (!$cell) return;
+    const tableNode = $cell.node(-1);
+    if (!tableNode) return;
+    const map = TableMap.get(tableNode);
+    const start = $cell.start(-1);
+    const col =
+      map.colCount($cell.pos - start) + Number($cell.nodeAfter?.attrs.colspan ?? 1) - 1;
+    if (col < 0 || col >= map.width) return;
+    const tr = state.tr;
+    for (let row = 0; row < map.height; row += 1) {
+      const mapIndex = row * map.width + col;
+      if (row > 0 && map.map[mapIndex] === map.map[mapIndex - map.width]) continue;
+      const relPos = map.map[mapIndex];
+      const cell = tableNode.nodeAt(relPos);
+      if (!cell) continue;
+      const attrs = cell.attrs as { colspan?: number; colwidth?: number[] | null };
+      const span = Math.max(1, Number(attrs.colspan) || 1);
+      const widthIndex = span === 1 ? 0 : col - map.colCount(relPos);
+      if (width === null) {
+        if (!attrs.colwidth) continue;
+        if (span === 1) {
+          tr.setNodeMarkup(start + relPos, null, { ...cell.attrs, colwidth: null });
+        } else {
+          const colwidth = attrs.colwidth.slice();
+          colwidth[widthIndex] = 0;
+          tr.setNodeMarkup(start + relPos, null, { ...cell.attrs, colwidth });
+        }
+      } else {
+        if (attrs.colwidth && attrs.colwidth[widthIndex] === width) continue;
+        const colwidth = attrs.colwidth ? attrs.colwidth.slice() : new Array(span).fill(0);
+        colwidth[widthIndex] = width;
+        tr.setNodeMarkup(start + relPos, null, { ...cell.attrs, colwidth });
+      }
+    }
+    if (tr.docChanged) {
+      view.dispatch(tr);
+      if (width === null) {
+        const wrapper = view.nodeDOM($cell.before(-1));
+        const columnElement =
+          wrapper instanceof HTMLElement ? wrapper.querySelectorAll("col")[col] : null;
+        columnElement?.style.removeProperty("width");
+      }
+    }
+  };
+
+  const currentActiveColumnWidth = (): number | null => {
+    if (!activeEditor) return null;
+    const { state, view } = activeEditor;
+    const $cell = cellAround(state.selection.$from);
+    if (!$cell) return null;
+    const raw = $cell.nodeAfter?.attrs.colwidth;
+    if (Array.isArray(raw)) {
+      for (let index = raw.length - 1; index >= 0; index -= 1) {
+        const value = Number(raw[index]);
+        if (Number.isFinite(value) && value > 0) return Math.round(value);
+      }
+    }
+    const dom = view.nodeDOM($cell.pos);
+    if (dom instanceof HTMLElement) {
+      const width = dom.getBoundingClientRect().width / Math.max(0.1, zoomScale);
+      if (Number.isFinite(width) && width > 0) return Math.round(width);
+    }
+    return 120;
+  };
+
+  const applyColumnWidth = (value: number) => {
+    const width = Math.max(36, Math.min(1600, Math.round(value)));
+    setColumnWidthDraft(String(width));
+    updateActiveColumnWidth(width);
+  };
+
+  const commitColumnWidthDraft = () => {
+    const raw = columnWidthDraft.trim();
+    if (!raw) {
+      updateActiveColumnWidth(null);
+      return;
+    }
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value <= 0) {
+      setColumnWidthDraft(state?.columnWidth != null ? String(state.columnWidth) : "");
+      return;
+    }
+    applyColumnWidth(value);
+  };
+
+  const stepActiveColumnWidth = (delta: number) => {
+    const current = currentActiveColumnWidth();
+    if (current === null) return;
+    applyColumnWidth(current + delta);
   };
 
   const parseSizeInput = (raw: string): number | null => {
@@ -4028,6 +4258,69 @@ export function RichTextEditor({
                 <Columns3 className="h-3.5 w-3.5" />
                 <span className="text-[11px]">Hapus kolom</span>
               </ToolButton>
+
+              <div className="flex items-center gap-0.5 rounded-[5px] border border-line bg-canvas px-1 py-0.5">
+                <span className="pl-0.5 text-[10.5px] text-muted">Lebar kolom</span>
+                <button
+                  type="button"
+                  title="Kurangi lebar kolom"
+                  aria-label="Kurangi lebar kolom"
+                  disabled={!activeEditor}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => stepActiveColumnWidth(-24)}
+                  className="flex h-6 w-6 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-warm hover:text-ink disabled:opacity-40"
+                >
+                  <Minus className="h-3 w-3" />
+                </button>
+                <input
+                  type="number"
+                  aria-label="Lebar kolom dalam piksel"
+                  title="Lebar kolom dalam piksel (kosongkan untuk otomatis)"
+                  min={36}
+                  max={1600}
+                  value={columnWidthDraft}
+                  placeholder="Auto"
+                  disabled={!activeEditor}
+                  onChange={(event) => setColumnWidthDraft(event.target.value)}
+                  onBlur={commitColumnWidthDraft}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      commitColumnWidthDraft();
+                    } else if (event.key === "Escape") {
+                      setColumnWidthDraft(state?.columnWidth != null ? String(state.columnWidth) : "");
+                      event.currentTarget.blur();
+                    }
+                  }}
+                  className="h-6 w-14 rounded-[4px] border border-line bg-canvas px-1 text-center text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40"
+                />
+                <span className="text-[10px] text-faint">px</span>
+                <button
+                  type="button"
+                  title="Tambah lebar kolom"
+                  aria-label="Tambah lebar kolom"
+                  disabled={!activeEditor}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => stepActiveColumnWidth(24)}
+                  className="flex h-6 w-6 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-warm hover:text-ink disabled:opacity-40"
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  title="Lebar kolom otomatis"
+                  aria-label="Lebar kolom otomatis"
+                  disabled={!activeEditor || state?.columnWidth == null}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    setColumnWidthDraft("");
+                    updateActiveColumnWidth(null);
+                  }}
+                  className="h-6 rounded-[4px] px-1.5 text-[10.5px] text-muted transition-colors hover:bg-warm hover:text-ink disabled:opacity-40"
+                >
+                  Auto
+                </button>
+              </div>
 
               <ToolbarDivider />
 
