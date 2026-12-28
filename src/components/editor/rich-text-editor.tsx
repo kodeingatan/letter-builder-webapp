@@ -146,6 +146,7 @@ import {
   getHeaderFooterPart,
   HeaderFooterLayer,
   HeaderFooterPanel,
+  headerFooterPartEditableHtml,
   HeaderFooterSheetMarks,
   normalizeHeaderFooter,
   pageNumberForPage,
@@ -155,7 +156,6 @@ import {
   variantForPage,
   type HeaderFooterEditTarget,
   type HeaderFooterInfo,
-  type HeaderFooterLayerHandle,
 } from "./header-footer";
 import {
   applyPaginationDecorations,
@@ -169,12 +169,10 @@ import {
 import {
   DEFAULT_PAGE,
   PAPER_LABELS,
-  type HeaderFooterAlign,
   type HeaderFooterConfig,
   type HeaderFooterSection,
   type HeaderFooterSlot,
   type HeaderFooterText,
-  type HeaderFooterTextFormat,
   type HeaderFooterVariant,
   type PageConfig,
   type PageNumberConfig,
@@ -705,8 +703,21 @@ export function RichTextEditor({
   const [linkUrl, setLinkUrl] = useState("");
   const [layoutSettingsOpen, setLayoutSettingsOpen] = useState(false);
   const [hfEditing, setHfEditing] = useState<HeaderFooterEditTarget | null>(null);
-  const [hfSegment, setHfSegment] = useState<HeaderFooterAlign>("left");
-  const hfLayerRef = useRef<HeaderFooterLayerHandle>(null);
+  const hfEditingRef = useRef<HeaderFooterEditTarget | null>(null);
+  hfEditingRef.current = hfEditing;
+  const headerFooterRef = useRef<HeaderFooterConfig | null>(null);
+  const updateHfPartRef = useRef<
+    (
+      slot: HeaderFooterSlot,
+      variant: HeaderFooterVariant,
+      patch: Partial<HeaderFooterText>,
+      sectionIndex?: number,
+    ) => void
+  >(() => {});
+  const hfEditorLoadingRef = useRef(false);
+  const hfEditorWritingRef = useRef(false);
+  const pendingHfInsertRef = useRef<string | null>(null);
+  const [hfSyncNonce, setHfSyncNonce] = useState(0);
   const [pageCount, setPageCount] = useState(1);
   const [renderPages, setRenderPages] = useState<string[]>([]);
   const [loopPreviewHtml, setLoopPreviewHtml] = useState<string | null>(null);
@@ -773,6 +784,7 @@ export function RichTextEditor({
   const pageConfig = page ?? localPage;
   const paginatedMode = variant === "page" && (page !== undefined || allowLayout);
   const headerFooter = normalizeHeaderFooter(pageConfig.headerFooter);
+  headerFooterRef.current = headerFooter;
   const hfInfo: HeaderFooterInfo = { ...DEFAULT_HEADER_FOOTER_INFO, ...documentInfo };
   const updateHeaderFooter = (patch: Partial<HeaderFooterConfig>) => {
     updatePageConfig({ headerFooter: { ...headerFooter, ...patch } });
@@ -783,6 +795,7 @@ export function RichTextEditor({
     patch: Partial<HeaderFooterText>,
     sectionIndex = 0,
   ) => {
+    if (!hfEditorWritingRef.current) setHfSyncNonce((value) => value + 1);
     if (sectionIndex > 0) {
       const sections = headerFooter.sections ?? [];
       const existing = sections[sectionIndex - 1];
@@ -817,6 +830,24 @@ export function RichTextEditor({
       );
     }
   };
+  const hfInsertToken = (
+    slot: HeaderFooterSlot,
+    variant: HeaderFooterVariant,
+    pageIndex: number,
+    token: string,
+  ) => {
+    if (
+      hfEditing &&
+      hfEditing.slot === slot &&
+      hfEditing.variant === variant &&
+      hfEditing.pageIndex === pageIndex
+    ) {
+      hfEditor?.chain().focus().insertContent(token).run();
+      return;
+    }
+    pendingHfInsertRef.current = token;
+    startHfEdit(slot, variant, pageIndex);
+  };
   const updateHfPageNumber = (patch: Partial<PageNumberConfig>) => {
     const sectionIndex = hfEditing ? sectionIndexForPage(headerFooter, hfEditing.pageIndex) : 0;
     if (sectionIndex <= 0) {
@@ -849,67 +880,6 @@ export function RichTextEditor({
     setTab("headerFooter");
     setOpenMenu(null);
     setContextMenu(null);
-  };
-  const hfAddImage = (src: string) => {
-    const slot: HeaderFooterSlot = hfEditing?.slot ?? "footer";
-    const variant: HeaderFooterVariant = hfEditing?.variant ?? "default";
-    const sectionIndex = hfEditing
-      ? sectionIndexForPage(headerFooter, hfEditing.pageIndex)
-      : 0;
-    const part = getHeaderFooterPart(headerFooter, slot, variant, sectionIndex);
-    updateHfPart(slot, variant, { images: [...(part.images ?? []), src] }, sectionIndex);
-    if (!hfEditing) startHfEdit(slot, variant, 0);
-  };
-  const hfRemoveImage = (
-    slot: HeaderFooterSlot,
-    variant: HeaderFooterVariant,
-    index: number,
-    sectionIndex = 0,
-  ) => {
-    const part = getHeaderFooterPart(headerFooter, slot, variant, sectionIndex);
-    updateHfPart(
-      slot,
-      variant,
-      { images: (part.images ?? []).filter((_, itemIndex) => itemIndex !== index) },
-      sectionIndex,
-    );
-  };
-  const hfRefocus = () => {
-    if (!hfEditing) return;
-    const segment = hfSegment;
-    requestAnimationFrame(() => hfLayerRef.current?.focusSegment(segment));
-  };
-  const updateHfFormat = (patch: Partial<HeaderFooterTextFormat>) => {
-    if (!hfEditing) return;
-    const sectionIndex = sectionIndexForPage(headerFooter, hfEditing.pageIndex);
-    const current = getHeaderFooterPart(headerFooter, hfEditing.slot, hfEditing.variant, sectionIndex);
-    const next: HeaderFooterTextFormat = { ...(current.format ?? {}), ...patch };
-    for (const key of Object.keys(next) as Array<keyof HeaderFooterTextFormat>) {
-      if (next[key] === undefined) delete next[key];
-    }
-    updateHfPart(
-      hfEditing.slot,
-      hfEditing.variant,
-      { format: Object.keys(next).length > 0 ? next : undefined },
-      sectionIndex,
-    );
-    hfRefocus();
-  };
-  const toggleHfFormatFlag = (key: "bold" | "italic" | "underline") => {
-    if (!hfEditing) return;
-    const sectionIndex = sectionIndexForPage(headerFooter, hfEditing.pageIndex);
-    const part = getHeaderFooterPart(headerFooter, hfEditing.slot, hfEditing.variant, sectionIndex);
-    updateHfFormat({ [key]: !part.format?.[key] });
-  };
-  const clearHfFormat = () => {
-    updateHfFormat({
-      bold: undefined,
-      italic: undefined,
-      underline: undefined,
-      fontFamily: undefined,
-      fontSize: undefined,
-      color: undefined,
-    });
   };
   const addSectionFromPage = (sourcePageIndex: number, keepTab: boolean) => {
     const nextPageIndex = sourcePageIndex + 1;
@@ -981,13 +951,6 @@ export function RichTextEditor({
       });
     }
   };
-  useEffect(() => {
-    if (!hfEditing) return;
-    const id = window.setTimeout(() => hfLayerRef.current?.focusSegment(hfSegment), 0);
-    return () => window.clearTimeout(id);
-    // Only refocus when the edit target changes, not on every segment change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hfEditing]);
   useEffect(() => {
     if (!hfEditing) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1195,8 +1158,106 @@ export function RichTextEditor({
     },
   });
 
+  updateHfPartRef.current = updateHfPart;
+
+  const hfEditor = useEditor({
+    extensions: [
+      StarterKit.configure({
+        heading: { levels: [1, 2, 3] },
+        link: {
+          openOnClick: false,
+          autolink: true,
+          defaultProtocol: "https",
+          HTMLAttributes: {
+            rel: "noopener noreferrer nofollow",
+            target: "_blank",
+          },
+        },
+      }),
+      TextStyle,
+      FontFamily,
+      FontSize,
+      Color,
+      Highlight.configure({ multicolor: true }),
+      TextAlign.configure({ types: ["heading", "paragraph"] }),
+      Table.configure({ resizable: true, lastColumnResizable: true }),
+      TableRow,
+      TableHeader,
+      TableCell,
+      ResizableImage.configure({ allowBase64: true }),
+      Placeholder.configure({ placeholder: "Tulis header atau footer..." }),
+    ],
+    content: "",
+    editable: false,
+    immediatelyRender: false,
+    editorProps: {
+      attributes: {
+        class: "text-ink outline-none",
+        role: "textbox",
+        "aria-multiline": "true",
+      },
+    },
+    onUpdate: ({ editor: current }) => {
+      if (hfEditorLoadingRef.current) return;
+      const target = hfEditingRef.current;
+      if (!target) return;
+      const activeConfig = headerFooterRef.current;
+      if (!activeConfig) return;
+      const sectionIndex = sectionIndexForPage(activeConfig, target.pageIndex);
+      hfEditorWritingRef.current = true;
+      updateHfPartRef.current(
+        target.slot,
+        target.variant,
+        {
+          html: current.getHTML(),
+          left: "",
+          center: "",
+          right: "",
+          images: [],
+        },
+        sectionIndex,
+      );
+      hfEditorWritingRef.current = false;
+    },
+  });
+  const activeEditor = hfEditing ? hfEditor : editor;
+
+  useEffect(() => {
+    if (!hfEditor) return;
+    if (!hfEditing) {
+      hfEditor.setEditable(false);
+      return;
+    }
+    const target = hfEditing;
+    hfEditor.setEditable(!readOnly);
+    const activeConfig = headerFooterRef.current;
+    if (!activeConfig) return;
+    const sectionIndex = sectionIndexForPage(activeConfig, target.pageIndex);
+    const part = getHeaderFooterPart(activeConfig, target.slot, target.variant, sectionIndex);
+    const html = headerFooterPartEditableHtml(part);
+    if (hfEditor.getHTML() !== html) {
+      hfEditorLoadingRef.current = true;
+      hfEditor.commands.setContent(html, { emitUpdate: false });
+      hfEditorLoadingRef.current = false;
+    }
+    const pending = pendingHfInsertRef.current;
+    pendingHfInsertRef.current = null;
+    requestAnimationFrame(() => {
+      if (pending) hfEditor.chain().focus("end").insertContent(pending).run();
+      else hfEditor.commands.focus("end");
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    hfEditor,
+    hfEditing?.slot,
+    hfEditing?.variant,
+    hfEditing?.pageIndex,
+    hfSyncNonce,
+    readOnly,
+  ]);
+
   const editorState = useEditorState({
-    editor,
+    editor: activeEditor,
     selector: ({ editor: current }) => {
       if (!current) return null;
       const rawColor = current.getAttributes("textStyle").color;
@@ -1269,49 +1330,7 @@ export function RichTextEditor({
     },
   });
 
-  // While a header/footer text is edited, the Home toolbar formats that part
-  // instead of the main document.
-  const hfActivePart = hfEditing
-    ? getHeaderFooterPart(
-        headerFooter,
-        hfEditing.slot,
-        hfEditing.variant,
-        sectionIndexForPage(headerFooter, hfEditing.pageIndex),
-      )
-    : null;
-  const state =
-    hfActivePart && editorState
-      ? {
-          ...editorState,
-          bold: Boolean(hfActivePart.format?.bold),
-          italic: Boolean(hfActivePart.format?.italic),
-          underline: Boolean(hfActivePart.format?.underline),
-          strike: false,
-          code: false,
-          codeBlock: false,
-          blockquote: false,
-          bulletList: false,
-          orderedList: false,
-          link: false,
-          highlight: false,
-          inTable: false,
-          inImage: false,
-          block: "p",
-          align:
-            hfSegment === "center"
-              ? ("center" as const)
-              : hfSegment === "right"
-                ? ("right" as const)
-                : ("left" as const),
-          color: hfActivePart.format?.color ?? "#000000",
-          fontFamily: hfActivePart.format?.fontFamily ?? "",
-          fontSize: hfActivePart.format?.fontSize
-            ? `${hfActivePart.format.fontSize}pt`
-            : "",
-          canUndo: false,
-          canRedo: false,
-        }
-      : editorState;
+  const state = editorState;
   const blockFormat = normalizeBlockFormat(state?.block);
   const nextBlockFormat =
     BLOCK_FORMATS[(BLOCK_FORMATS.indexOf(blockFormat) + 1) % BLOCK_FORMATS.length];
@@ -1539,40 +1558,25 @@ export function RichTextEditor({
     });
   };
   const applyFontSize = (size: string) => {
-    if (hfEditing) {
-      const value = Number(fontSizeToPtInput(size));
-      updateHfFormat({ fontSize: Number.isFinite(value) && value > 0 ? value : undefined });
-      return;
-    }
-    editor?.chain().focus().setFontSize(size).run();
+    if (!activeEditor) return;
+    if (size) activeEditor.chain().focus().setFontSize(size).run();
+    else activeEditor.chain().focus().unsetFontSize().run();
   };
   const commitCustomFontSize = () => {
     const raw = customFontSize.trim();
     const value = Number(raw);
-    if (hfEditing) {
-      if (raw && Number.isFinite(value) && value >= 6 && value <= 72) {
-        updateHfFormat({ fontSize: value });
-      } else if (!raw) {
-        updateHfFormat({ fontSize: undefined });
-      } else {
-        setCustomFontSize(fontSizeToPtInput(state?.fontSize ?? ""));
-      }
-      return;
-    }
+    if (!activeEditor) return;
     if (raw && Number.isFinite(value) && value >= 6 && value <= 72) {
-      editor?.chain().focus().setFontSize(`${value}pt`).run();
+      activeEditor.chain().focus().setFontSize(`${value}pt`).run();
+    } else if (!raw) {
+      activeEditor.chain().focus().unsetFontSize().run();
     } else {
       setCustomFontSize(fontSizeToPtInput(state?.fontSize ?? ""));
     }
   };
   const chooseAlign = (align: "left" | "center" | "right" | "justify") => {
-    if (hfEditing) {
-      if (align === "justify") return;
-      setHfSegment(align);
-      hfLayerRef.current?.focusSegment(align);
-      return;
-    }
-    setAlign(align);
+    if (!activeEditor) return;
+    activeEditor.chain().focus().setTextAlign(align).run();
   };
 
   const loopPosAtTarget = (target: HTMLElement | null): number | null => {
@@ -1936,44 +1940,44 @@ export function RichTextEditor({
   useDismissOnOutside(Boolean(contextMenu), () => setContextMenu(null), [contextMenuRef]);
 
   const applyLink = () => {
-    if (!editor) return;
+    if (!activeEditor) return;
     const url = linkUrl.trim();
     if (!url) {
-      editor.chain().focus().extendMarkRange("link").unsetLink().run();
+      activeEditor.chain().focus().extendMarkRange("link").unsetLink().run();
     } else {
-      editor.chain().focus().extendMarkRange("link").setLink({ href: url }).run();
+      activeEditor.chain().focus().extendMarkRange("link").setLink({ href: url }).run();
     }
     setLinkInputOpen(false);
   };
 
   const toggleLinkInput = () => {
-    if (!editor) return;
+    if (!activeEditor) return;
     if (linkInputOpen) {
       setLinkInputOpen(false);
       return;
     }
-    setLinkUrl((editor.getAttributes("link").href as string | undefined) ?? "");
+    setLinkUrl((activeEditor.getAttributes("link").href as string | undefined) ?? "");
     setLinkInputOpen(true);
   };
 
   const setHeading = (block: string) => {
-    if (!editor) return;
+    if (!activeEditor) return;
     const level = block === "h1" ? 1 : block === "h2" ? 2 : block === "h3" ? 3 : null;
-    const chain = editor.chain().focus();
+    const chain = activeEditor.chain().focus();
     if (level === null) chain.setParagraph().run();
     else chain.setHeading({ level }).run();
   };
 
   const setAlign = (align: "left" | "center" | "right" | "justify") => {
-    if (!editor) return;
-    editor.chain().focus().setTextAlign(align).run();
+    if (!activeEditor) return;
+    activeEditor.chain().focus().setTextAlign(align).run();
   };
 
   const insertTable = (rows: number, cols: number) => {
-    if (!editor) return;
+    if (!activeEditor) return;
     const safeRows = Math.min(30, Math.max(1, rows));
     const safeCols = Math.min(12, Math.max(1, cols));
-    editor
+    activeEditor
       .chain()
       .focus()
       .insertTable({ rows: safeRows, cols: safeCols, withHeaderRow: tableHeaderRow })
@@ -1984,15 +1988,15 @@ export function RichTextEditor({
 
   const insertImage = (src: string, alt?: string) => {
     const url = src.trim();
-    if (!editor || !url) return;
-    editor.chain().focus().setImage({ src: url, alt }).run();
+    if (!activeEditor || !url) return;
+    activeEditor.chain().focus().setImage({ src: url, alt }).run();
     setOpenMenu(null);
     setImageUrl("");
   };
 
   const updateImage = (attrs: Record<string, unknown>) => {
-    if (!editor) return;
-    editor.chain().updateAttributes("image", attrs).run();
+    if (!activeEditor) return;
+    activeEditor.chain().updateAttributes("image", attrs).run();
   };
 
   const parseSizeInput = (raw: string): number | null => {
@@ -2030,8 +2034,8 @@ export function RichTextEditor({
   };
 
   const setImageAlt = () => {
-    if (!editor) return;
-    const previous = String(editor.getAttributes("image").alt ?? "");
+    if (!activeEditor) return;
+    const previous = String(activeEditor.getAttributes("image").alt ?? "");
     const input = window.prompt("Masukkan teks alternatif gambar:", previous);
     if (input === null) return;
     updateImage({ alt: input.trim() || null });
@@ -2661,9 +2665,6 @@ export function RichTextEditor({
               >
                 <PanelTop className="h-3 w-3" />
                 Header &amp; Footer
-                <span className="rounded-[3px] bg-brand/10 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-brand">
-                  Design
-                </span>
               </button>
             ) : null}
             <button
@@ -2697,15 +2698,10 @@ export function RichTextEditor({
               aria-labelledby="rte-tab-home"
               className="relative flex flex-wrap items-center gap-1 border-b border-line bg-canvas p-2"
             >
-              <div
-                role="group"
-                aria-label="Format teks"
-                className="flex w-full flex-wrap items-center gap-1.5 border-b border-line pb-1.5"
-              >
                 <ToolButton
                   title={`Format blok: ${BLOCK_FORMAT_LABELS[blockFormat]} (klik untuk ${BLOCK_FORMAT_LABELS[nextBlockFormat]})`}
                   active={blockFormat !== "p"}
-                  disabled={!editor || Boolean(hfEditing)}
+                  disabled={!activeEditor}
                   onClick={() => setHeading(nextBlockFormat)}
                 >
                   <BlockFormatIcon className="h-3.5 w-3.5" />
@@ -2714,15 +2710,12 @@ export function RichTextEditor({
                   aria-label="Jenis font"
                   title="Jenis font"
                   value={state?.fontFamily ?? ""}
-                  disabled={!editor && !hfEditing}
+                  disabled={!activeEditor}
                   onChange={(event) => {
                     const font = event.target.value;
-                    if (hfEditing) {
-                      updateHfFormat({ fontFamily: font || undefined });
-                      return;
-                    }
-                    if (font) editor?.chain().focus().setFontFamily(font).run();
-                    else editor?.chain().focus().unsetFontFamily().run();
+                    if (!activeEditor) return;
+                    if (font) activeEditor.chain().focus().setFontFamily(font).run();
+                    else activeEditor.chain().focus().unsetFontFamily().run();
                   }}
                   className="h-7 w-[9rem] rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40"
                 >
@@ -2748,7 +2741,7 @@ export function RichTextEditor({
                     title="Ukuran font (6-72 pt). Ketik ukuran custom atau pilih dari daftar."
                     placeholder="Ukuran"
                     value={customFontSize}
-                    disabled={!editor}
+                    disabled={!activeEditor}
                     onChange={(event) => setCustomFontSize(event.target.value)}
                     onBlur={(event) => {
                       if (fontSizeBoxRef.current?.contains(event.relatedTarget as Node | null)) return;
@@ -2778,7 +2771,7 @@ export function RichTextEditor({
                     title="Pilih ukuran font"
                     aria-expanded={fontSizeMenuOpen}
                     aria-haspopup="listbox"
-                    disabled={!editor}
+                    disabled={!activeEditor}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => setFontSizeMenuOpen((open) => !open)}
                     className="flex w-5 shrink-0 items-center justify-center rounded-r-[3px] text-muted hover:bg-warm hover:text-ink disabled:opacity-40"
@@ -2828,57 +2821,43 @@ export function RichTextEditor({
                     </div>
                   ) : null}
                 </div>
-              </div>
-
               <ToolButton
                 title="Tebal"
                 active={state?.bold}
-                disabled={!editor && !hfEditing}
-                onClick={() =>
-                  hfEditing
-                    ? toggleHfFormatFlag("bold")
-                    : editor?.chain().focus().toggleBold().run()
-                }
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().toggleBold().run()}
               >
                 <Bold className="h-3.5 w-3.5" />
               </ToolButton>
               <ToolButton
                 title="Miring"
                 active={state?.italic}
-                disabled={!editor && !hfEditing}
-                onClick={() =>
-                  hfEditing
-                    ? toggleHfFormatFlag("italic")
-                    : editor?.chain().focus().toggleItalic().run()
-                }
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().toggleItalic().run()}
               >
                 <Italic className="h-3.5 w-3.5" />
               </ToolButton>
               <ToolButton
                 title="Garis bawah"
                 active={state?.underline}
-                disabled={!editor && !hfEditing}
-                onClick={() =>
-                  hfEditing
-                    ? toggleHfFormatFlag("underline")
-                    : editor?.chain().focus().toggleUnderline().run()
-                }
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().toggleUnderline().run()}
               >
                 <Underline className="h-3.5 w-3.5" />
               </ToolButton>
               <ToolButton
                 title="Coret"
                 active={state?.strike}
-                disabled={!editor || Boolean(hfEditing)}
-                onClick={() => editor?.chain().focus().toggleStrike().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().toggleStrike().run()}
               >
                 <Strikethrough className="h-3.5 w-3.5" />
               </ToolButton>
               <ToolButton
                 title="Kode inline"
                 active={state?.code}
-                disabled={!editor || Boolean(hfEditing)}
-                onClick={() => editor?.chain().focus().toggleCode().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().toggleCode().run()}
               >
                 <Code className="h-3.5 w-3.5" />
               </ToolButton>
@@ -2888,7 +2867,7 @@ export function RichTextEditor({
               <ToolButton
                 title="Rata kiri"
                 active={state?.align === "left"}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() => chooseAlign("left")}
               >
                 <AlignLeft className="h-3.5 w-3.5" />
@@ -2896,7 +2875,7 @@ export function RichTextEditor({
               <ToolButton
                 title="Rata tengah"
                 active={state?.align === "center"}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() => chooseAlign("center")}
               >
                 <AlignCenter className="h-3.5 w-3.5" />
@@ -2904,7 +2883,7 @@ export function RichTextEditor({
               <ToolButton
                 title="Rata kanan"
                 active={state?.align === "right"}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() => chooseAlign("right")}
               >
                 <AlignRight className="h-3.5 w-3.5" />
@@ -2912,7 +2891,7 @@ export function RichTextEditor({
               <ToolButton
                 title="Rata kiri-kanan"
                 active={state?.align === "justify"}
-                disabled={!editor || Boolean(hfEditing)}
+                disabled={!activeEditor}
                 onClick={() => setAlign("justify")}
               >
                 <AlignJustify className="h-3.5 w-3.5" />
@@ -2923,32 +2902,32 @@ export function RichTextEditor({
               <ToolButton
                 title="List tak berurut"
                 active={state?.bulletList}
-                disabled={!editor || Boolean(hfEditing)}
-                onClick={() => editor?.chain().focus().toggleBulletList().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().toggleBulletList().run()}
               >
                 <List className="h-3.5 w-3.5" />
               </ToolButton>
               <ToolButton
                 title="List berurut"
                 active={state?.orderedList}
-                disabled={!editor || Boolean(hfEditing)}
-                onClick={() => editor?.chain().focus().toggleOrderedList().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().toggleOrderedList().run()}
               >
                 <ListOrdered className="h-3.5 w-3.5" />
               </ToolButton>
               <ToolButton
                 title="Kutipan"
                 active={state?.blockquote}
-                disabled={!editor || Boolean(hfEditing)}
-                onClick={() => editor?.chain().focus().toggleBlockquote().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().toggleBlockquote().run()}
               >
                 <Quote className="h-3.5 w-3.5" />
               </ToolButton>
               <ToolButton
                 title="Blok kode"
                 active={state?.codeBlock}
-                disabled={!editor || Boolean(hfEditing)}
-                onClick={() => editor?.chain().focus().toggleCodeBlock().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().toggleCodeBlock().run()}
               >
                 <Code className="h-3.5 w-3.5" />
               </ToolButton>
@@ -2958,9 +2937,9 @@ export function RichTextEditor({
               <ToolButton
                 title="Sorot teks"
                 active={state?.highlight}
-                disabled={!editor || Boolean(hfEditing)}
+                disabled={!activeEditor}
                 onClick={() =>
-                  editor
+                  activeEditor
                     ?.chain()
                     .focus()
                     .toggleHighlight({ color: HIGHLIGHT_COLOR })
@@ -2984,23 +2963,19 @@ export function RichTextEditor({
                   type="color"
                   aria-label="Warna teks"
                   title="Warna teks"
-                  disabled={!editor && !hfEditing}
+                  disabled={!activeEditor}
                   value={state?.color ?? "#000000"}
                   onChange={(event) =>
-                    hfEditing
-                      ? updateHfFormat({ color: event.target.value })
-                      : editor?.chain().focus().setColor(event.target.value).run()
+                    activeEditor?.chain().focus().setColor(event.target.value).run()
                   }
                   className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default"
                 />
               </label>
               <ToolButton
                 title="Hapus format"
-                disabled={!editor && !hfEditing}
+                disabled={!activeEditor}
                 onClick={() =>
-                  hfEditing
-                    ? clearHfFormat()
-                    : editor?.chain().focus().unsetAllMarks().clearNodes().run()
+                  activeEditor?.chain().focus().unsetAllMarks().clearNodes().run()
                 }
               >
                 <Eraser className="h-3.5 w-3.5" />
@@ -3012,7 +2987,7 @@ export function RichTextEditor({
                 <ToolButton
                   title={linkInputOpen ? "Tutup input tautan" : "Tautan"}
                   active={state?.link || linkInputOpen}
-                  disabled={!editor || Boolean(hfEditing)}
+                  disabled={!activeEditor}
                   onClick={toggleLinkInput}
                 >
                   <LinkIcon className="h-3.5 w-3.5" />
@@ -3038,17 +3013,17 @@ export function RichTextEditor({
               </div>
               <ToolButton
                 title="Hapus tautan"
-                disabled={!editor || Boolean(hfEditing) || !state?.link}
+                disabled={!activeEditor || !state?.link}
                 onClick={() =>
-                  editor?.chain().focus().extendMarkRange("link").unsetLink().run()
+                  activeEditor?.chain().focus().extendMarkRange("link").unsetLink().run()
                 }
               >
                 <Unlink className="h-3.5 w-3.5" />
               </ToolButton>
               <ToolButton
                 title="Garis pemisah"
-                disabled={!editor || Boolean(hfEditing)}
-                onClick={() => editor?.chain().focus().setHorizontalRule().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().setHorizontalRule().run()}
               >
                 <Minus className="h-3.5 w-3.5" />
               </ToolButton>
@@ -3070,7 +3045,7 @@ export function RichTextEditor({
                 <ToolButton
                   title="Sisipkan tabel"
                   active={openMenu === "table" || inTable}
-                  disabled={!editor || Boolean(hfEditing)}
+                  disabled={!activeEditor}
                   onClick={toggleTableMenu}
                 >
                                     <Table2 className="h-3.5 w-3.5" />
@@ -3179,7 +3154,7 @@ export function RichTextEditor({
                 <ToolButton
                   title="Sisipkan gambar"
                   active={openMenu === "image"}
-                  disabled={!editor || Boolean(hfEditing)}
+                  disabled={!activeEditor}
                   onClick={toggleImageMenu}
                 >
                   <ImagePlus className="h-3.5 w-3.5" />
@@ -3419,15 +3394,15 @@ export function RichTextEditor({
 
               <ToolButton
                 title="Urungkan"
-                disabled={!editor || !state?.canUndo}
-                onClick={() => editor?.chain().focus().undo().run()}
+                disabled={!activeEditor || !state?.canUndo}
+                onClick={() => activeEditor?.chain().focus().undo().run()}
               >
                 <Undo2 className="h-3.5 w-3.5" />
               </ToolButton>
               <ToolButton
                 title="Ulangi"
-                disabled={!editor || !state?.canRedo}
-                onClick={() => editor?.chain().focus().redo().run()}
+                disabled={!activeEditor || !state?.canRedo}
+                onClick={() => activeEditor?.chain().focus().redo().run()}
               >
                 <Redo2 className="h-3.5 w-3.5" />
               </ToolButton>
@@ -3486,19 +3461,13 @@ export function RichTextEditor({
             <HeaderFooterPanel
               config={headerFooter}
               editing={hfEditing}
-              activeSegment={hfSegment}
               pageCount={pageCount}
               onChange={updateHeaderFooter}
               onChangePart={updateHfPart}
               onChangePageNumber={updateHfPageNumber}
               onStartEdit={startHfEdit}
-              onSetSegment={(segment) => {
-                setHfSegment(segment);
-                hfLayerRef.current?.focusSegment(segment);
-              }}
-              onInsertText={(text) => hfLayerRef.current?.insertText(text)}
-              onAddImage={hfAddImage}
-              onRemoveImage={hfRemoveImage}
+              onInsertText={(text) => hfEditor?.chain().focus().insertContent(text).run()}
+              onInsertToken={hfInsertToken}
               onAddSection={hfAddSection}
               onRemoveSection={hfRemoveSection}
               onClose={closeHfEdit}
@@ -3686,7 +3655,7 @@ export function RichTextEditor({
               <ToolButton
                 title="Rata kiri gambar"
                 active={state?.imageAlign === "left"}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() => updateImage({ align: "left" })}
               >
                 <AlignLeft className="h-3.5 w-3.5" />
@@ -3694,7 +3663,7 @@ export function RichTextEditor({
               <ToolButton
                 title="Rata tengah gambar"
                 active={state?.imageAlign === "center"}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() => updateImage({ align: "center" })}
               >
                 <AlignCenter className="h-3.5 w-3.5" />
@@ -3702,7 +3671,7 @@ export function RichTextEditor({
               <ToolButton
                 title="Rata kanan gambar"
                 active={state?.imageAlign === "right"}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() => updateImage({ align: "right" })}
               >
                 <AlignRight className="h-3.5 w-3.5" />
@@ -3718,7 +3687,7 @@ export function RichTextEditor({
                 max={2000}
                 placeholder="Lebar"
                 value={imgWidthDraft}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onChange={(event) => setImgWidthDraft(event.target.value)}
                 onBlur={applyImageSize}
                 onKeyDown={(event) => {
@@ -3738,7 +3707,7 @@ export function RichTextEditor({
                 max={2000}
                 placeholder="Tinggi"
                 value={imgHeightDraft}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onChange={(event) => setImgHeightDraft(event.target.value)}
                 onBlur={applyImageSize}
                 onKeyDown={(event) => {
@@ -3751,7 +3720,7 @@ export function RichTextEditor({
               />
               <ToolButton
                 title="Reset ukuran gambar"
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={resetImageSize}
               >
                 <Eraser className="h-3.5 w-3.5" />
@@ -3762,7 +3731,7 @@ export function RichTextEditor({
 
               <ToolButton
                 title="Putar 90 derajat ke kiri"
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() =>
                   updateImage({ rotate: normalizeRotation((state?.imageRotate ?? 0) - 90) })
                 }
@@ -3771,7 +3740,7 @@ export function RichTextEditor({
               </ToolButton>
               <ToolButton
                 title="Putar 90 derajat ke kanan"
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() =>
                   updateImage({ rotate: normalizeRotation((state?.imageRotate ?? 0) + 90) })
                 }
@@ -3781,7 +3750,7 @@ export function RichTextEditor({
               <ToolButton
                 title="Balik horizontal"
                 active={state?.imageFlipH}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() => updateImage({ flipH: !state?.imageFlipH })}
               >
                 <FlipHorizontal2 className="h-3.5 w-3.5" />
@@ -3789,7 +3758,7 @@ export function RichTextEditor({
               <ToolButton
                 title="Balik vertikal"
                 active={state?.imageFlipV}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() => updateImage({ flipV: !state?.imageFlipV })}
               >
                 <FlipVertical2 className="h-3.5 w-3.5" />
@@ -3801,7 +3770,7 @@ export function RichTextEditor({
                 aria-label="Bingkai gambar"
                 title="Bingkai gambar"
                 value={state?.imageBorder ?? "none"}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onChange={(event) => updateImage({ border: event.target.value })}
                 className="h-7 rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40"
               >
@@ -3813,7 +3782,7 @@ export function RichTextEditor({
               <ToolButton
                 title="Sudut membulat"
                 active={state?.imageRounded}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() => updateImage({ rounded: !state?.imageRounded })}
               >
                 <span className="text-[11px]">Membulat</span>
@@ -3821,7 +3790,7 @@ export function RichTextEditor({
               <ToolButton
                 title="Bayangan gambar"
                 active={state?.imageShadow}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() => updateImage({ shadow: !state?.imageShadow })}
               >
                 <span className="text-[11px]">Bayangan</span>
@@ -3837,7 +3806,7 @@ export function RichTextEditor({
                 max={100}
                 step={5}
                 value={state?.imageOpacity ?? 100}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onChange={(event) => updateImage({ opacity: Number(event.target.value) })}
                 className="h-7 w-24 accent-[#0075de] disabled:opacity-40"
               />
@@ -3845,7 +3814,7 @@ export function RichTextEditor({
 
               <ToolbarDivider />
 
-              <ToolButton title="Teks alternatif gambar" disabled={!editor} onClick={setImageAlt}>
+              <ToolButton title="Teks alternatif gambar" disabled={!activeEditor} onClick={setImageAlt}>
                 <CaseSensitive className="h-3.5 w-3.5" />
                 <span className="text-[11px]">Alt</span>
               </ToolButton>
@@ -3858,15 +3827,15 @@ export function RichTextEditor({
                 <input
                   type="file"
                   accept="image/*"
-                  disabled={!editor}
+                  disabled={!activeEditor}
                   className="sr-only"
                   onChange={onReplaceImageFile}
                 />
               </label>
               <ToolButton
                 title="Hapus gambar"
-                disabled={!editor}
-                onClick={() => editor?.chain().focus().deleteSelection().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().deleteSelection().run()}
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span className="text-[11px]">Hapus gambar</span>
@@ -4010,24 +3979,24 @@ export function RichTextEditor({
             >
               <ToolButton
                 title="Sisipkan baris di atas"
-                disabled={!editor}
-                onClick={() => editor?.chain().focus().addRowBefore().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().addRowBefore().run()}
               >
                 <ArrowUpToLine className="h-3.5 w-3.5" />
                 <span className="text-[11px]">Di atas</span>
               </ToolButton>
               <ToolButton
                 title="Sisipkan baris di bawah"
-                disabled={!editor}
-                onClick={() => editor?.chain().focus().addRowAfter().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().addRowAfter().run()}
               >
                 <ArrowDownToLine className="h-3.5 w-3.5" />
                 <span className="text-[11px]">Di bawah</span>
               </ToolButton>
               <ToolButton
                 title="Hapus baris"
-                disabled={!editor}
-                onClick={() => editor?.chain().focus().deleteRow().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().deleteRow().run()}
               >
                 <Rows3 className="h-3.5 w-3.5" />
                 <span className="text-[11px]">Hapus baris</span>
@@ -4037,24 +4006,24 @@ export function RichTextEditor({
 
               <ToolButton
                 title="Sisipkan kolom di kiri"
-                disabled={!editor}
-                onClick={() => editor?.chain().focus().addColumnBefore().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().addColumnBefore().run()}
               >
                 <ArrowLeftToLine className="h-3.5 w-3.5" />
                 <span className="text-[11px]">Di kiri</span>
               </ToolButton>
               <ToolButton
                 title="Sisipkan kolom di kanan"
-                disabled={!editor}
-                onClick={() => editor?.chain().focus().addColumnAfter().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().addColumnAfter().run()}
               >
                 <ArrowRightToLine className="h-3.5 w-3.5" />
                 <span className="text-[11px]">Di kanan</span>
               </ToolButton>
               <ToolButton
                 title="Hapus kolom"
-                disabled={!editor}
-                onClick={() => editor?.chain().focus().deleteColumn().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().deleteColumn().run()}
               >
                 <Columns3 className="h-3.5 w-3.5" />
                 <span className="text-[11px]">Hapus kolom</span>
@@ -4064,16 +4033,16 @@ export function RichTextEditor({
 
               <ToolButton
                 title="Gabung sel"
-                disabled={!editor || !state?.canMergeCells}
-                onClick={() => editor?.chain().focus().mergeCells().run()}
+                disabled={!activeEditor || !state?.canMergeCells}
+                onClick={() => activeEditor?.chain().focus().mergeCells().run()}
               >
                 <Merge className="h-3.5 w-3.5" />
                 <span className="text-[11px]">Gabung</span>
               </ToolButton>
               <ToolButton
                 title="Pisah sel"
-                disabled={!editor}
-                onClick={() => editor?.chain().focus().splitCell().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().splitCell().run()}
               >
                 <Split className="h-3.5 w-3.5" />
                 <span className="text-[11px]">Pisah</span>
@@ -4083,16 +4052,16 @@ export function RichTextEditor({
 
               <ToolButton
                 title="Jadikan / batalkan baris judul"
-                disabled={!editor}
-                onClick={() => editor?.chain().focus().toggleHeaderRow().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().toggleHeaderRow().run()}
               >
                 <PanelTop className="h-3.5 w-3.5" />
                 <span className="text-[11px]">Baris judul</span>
               </ToolButton>
               <ToolButton
                 title="Jadikan / batalkan kolom judul"
-                disabled={!editor}
-                onClick={() => editor?.chain().focus().toggleHeaderColumn().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().toggleHeaderColumn().run()}
               >
                 <PanelLeft className="h-3.5 w-3.5" />
                 <span className="text-[11px]">Kolom judul</span>
@@ -4100,8 +4069,8 @@ export function RichTextEditor({
               <ToolButton
                 title="Jadikan / batalkan sel judul"
                 active={state?.headerCell}
-                disabled={!editor}
-                onClick={() => editor?.chain().focus().toggleHeaderCell().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().toggleHeaderCell().run()}
               >
                 <Table2 className="h-3.5 w-3.5" />
                 <span className="text-[11px]">Sel judul</span>
@@ -4112,9 +4081,9 @@ export function RichTextEditor({
               <ToolButton
                 title="Rata kiri sel"
                 active={state?.cellAlign === "left"}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() =>
-                  editor?.chain().focus().setCellAttribute("align", "left").run()
+                  activeEditor?.chain().focus().setCellAttribute("align", "left").run()
                 }
               >
                 <AlignLeft className="h-3.5 w-3.5" />
@@ -4122,9 +4091,9 @@ export function RichTextEditor({
               <ToolButton
                 title="Rata tengah sel"
                 active={state?.cellAlign === "center"}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() =>
-                  editor?.chain().focus().setCellAttribute("align", "center").run()
+                  activeEditor?.chain().focus().setCellAttribute("align", "center").run()
                 }
               >
                 <AlignCenter className="h-3.5 w-3.5" />
@@ -4132,9 +4101,9 @@ export function RichTextEditor({
               <ToolButton
                 title="Rata kanan sel"
                 active={state?.cellAlign === "right"}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() =>
-                  editor?.chain().focus().setCellAttribute("align", "right").run()
+                  activeEditor?.chain().focus().setCellAttribute("align", "right").run()
                 }
               >
                 <AlignRight className="h-3.5 w-3.5" />
@@ -4142,9 +4111,9 @@ export function RichTextEditor({
               <ToolButton
                 title="Rata kiri-kanan sel"
                 active={state?.cellAlign === "justify"}
-                disabled={!editor}
+                disabled={!activeEditor}
                 onClick={() =>
-                  editor?.chain().focus().setCellAttribute("align", "justify").run()
+                  activeEditor?.chain().focus().setCellAttribute("align", "justify").run()
                 }
               >
                 <AlignJustify className="h-3.5 w-3.5" />
@@ -4154,8 +4123,8 @@ export function RichTextEditor({
 
               <ToolButton
                 title="Hapus tabel"
-                disabled={!editor}
-                onClick={() => editor?.chain().focus().deleteTable().run()}
+                disabled={!activeEditor}
+                onClick={() => activeEditor?.chain().focus().deleteTable().run()}
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span className="text-[11px]">Hapus tabel</span>
@@ -4284,19 +4253,15 @@ export function RichTextEditor({
                 </div>
                 {allowLayout ? (
                   <HeaderFooterLayer
-                    ref={hfLayerRef}
                     config={headerFooter}
                     pageCount={pageCount}
                     pages={pageGeometries}
                     editing={hfEditing}
-                    activeSegment={hfSegment}
-                    onSegmentFocus={setHfSegment}
+                    editor={hfEditor}
                     onStartEdit={startHfEdit}
-                    onChangePart={updateHfPart}
                     renderInfo={hfRenderInfo}
                     fontFamily={`'${pageConfig.fontFamily}', serif`}
                     fontSize={`${Math.max(8, pageConfig.fontSize - 2)}pt`}
-                    onRemoveImage={hfRemoveImage}
                   />
                 ) : null}
               </div>

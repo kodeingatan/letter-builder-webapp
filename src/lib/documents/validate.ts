@@ -9,6 +9,7 @@ import type {
   PageConfig,
   TextMark,
 } from "./types";
+import { normalizeHeaderFooter } from "./header-footer";
 import { DEFAULT_PAGE } from "./types";
 
 const ALIGNMENTS: BlockAlign[] = ["left", "center", "right", "justify"];
@@ -239,5 +240,8 @@ export function validatePage(value: unknown): PageConfig {
       typeof value.lineHeight === "number" && value.lineHeight >= 1 && value.lineHeight <= 3
         ? value.lineHeight
         : DEFAULT_PAGE.lineHeight,
+    ...(isRecord(value.headerFooter)
+      ? { headerFooter: normalizeHeaderFooter(value.headerFooter) }
+      : {}),
   };
 }

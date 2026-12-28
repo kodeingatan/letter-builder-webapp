@@ -41,7 +41,9 @@ export interface HeaderFooterText {
   left: string;
   center: string;
   right: string;
-  /** Logo or watermark images shown in this header/footer. */
+  /** Rich HTML content of the unified header/footer area. */
+  html?: string;
+  /** Logo or watermark images shown in this header/footer (legacy). */
   images?: string[];
   format?: HeaderFooterTextFormat;
 }

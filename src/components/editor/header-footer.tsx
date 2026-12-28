@@ -1,14 +1,7 @@
 "use client";
 
-import {
-  forwardRef,
-  useImperativeHandle,
-  useRef,
-  useState,
-  type CSSProperties,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { EditorContent, type Editor } from "@tiptap/react";
 import {
   ArrowDownToLine,
   ArrowLeftRight,
@@ -19,9 +12,7 @@ import {
   ChevronsUp,
   FilePlus2,
   FileText,
-  Globe,
   Hash,
-  ImagePlus,
   Link2,
   PanelBottom,
   PanelTop,
@@ -30,13 +21,10 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
-  DEFAULT_HEADER_FOOTER,
-  type HeaderFooterAlign,
   type HeaderFooterConfig,
   type HeaderFooterSection,
   type HeaderFooterSlot,
   type HeaderFooterText,
-  type HeaderFooterTextFormat,
   type HeaderFooterVariant,
   type PageConfig,
   type PageNumberConfig,
@@ -44,8 +32,11 @@ import {
   type PaperSize,
   type SectionPageSetup,
 } from "@/lib/documents/types";
+import { normalizeHeaderFooter } from "@/lib/documents/header-footer";
 import { mmToPx, type PageGeometry } from "./pagination";
 import { useDismissOnOutside } from "./global-data";
+
+export { normalizeHeaderFooter };
 
 export interface HeaderFooterInfo {
   author: string;
@@ -61,7 +52,31 @@ export const DEFAULT_HEADER_FOOTER_INFO: HeaderFooterInfo = {
   title: "Template",
 };
 
-const MAX_HF_IMAGE_BYTES = 2 * 1024 * 1024;
+const HF_CONTENT_CLASS =
+  "text-ink outline-none [&_p]:my-0 [&_ul]:my-0 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:my-0 [&_ol]:list-decimal [&_ol]:pl-4 [&_a]:text-brand [&_a]:underline [&_img]:max-h-12 [&_img]:w-auto [&_img]:object-contain [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-line [&_td]:px-1 [&_th]:border [&_th]:border-line [&_th]:px-1";
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function htmlHasContent(html: string): boolean {
+  if (/<img/i.test(html)) return true;
+  return html.replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ").trim().length > 0;
+}
+
+/** HTML shown in the unified header/footer rich text editor. */
+export function headerFooterPartEditableHtml(part: HeaderFooterText): string {
+  if (typeof part.html === "string" && htmlHasContent(part.html)) return part.html;
+  const legacyText = [part.left, part.center, part.right].filter((text) => text.trim().length > 0);
+  const imageTags = (part.images ?? []).map((src) => `<p><img src="${escapeHtml(src)}" /></p>`);
+  const paragraphs = legacyText.map((text) => `<p>${escapeHtml(text)}</p>`);
+  const combined = [...imageTags, ...paragraphs];
+  return combined.length > 0 ? combined.join("") : "<p></p>";
+}
 
 function emptyHeaderFooterText(): HeaderFooterText {
   return { left: "", center: "", right: "" };
@@ -72,6 +87,7 @@ export function cloneHeaderFooterText(part: HeaderFooterText): HeaderFooterText 
     left: part.left,
     center: part.center,
     right: part.right,
+    ...(typeof part.html === "string" ? { html: part.html } : {}),
     ...(part.images ? { images: [...part.images] } : {}),
     ...(part.format ? { format: { ...part.format } } : {}),
   };
@@ -95,136 +111,6 @@ function headerFooterTextStyle(
 }
 
 /** Fills missing fields so old saved page configs stay valid. */
-export function normalizeHeaderFooter(value: unknown): HeaderFooterConfig {
-  const raw = (value && typeof value === "object" ? value : {}) as Partial<HeaderFooterConfig>;
-  const textFormatOf = (input: unknown): HeaderFooterTextFormat | undefined => {
-    if (!input || typeof input !== "object") return undefined;
-    const item = input as Partial<HeaderFooterTextFormat>;
-    const next: HeaderFooterTextFormat = {};
-    if (item.bold) next.bold = true;
-    if (item.italic) next.italic = true;
-    if (item.underline) next.underline = true;
-    if (typeof item.fontFamily === "string" && item.fontFamily.trim()) {
-      next.fontFamily = item.fontFamily.trim();
-    }
-    const size = Number(item.fontSize);
-    if (Number.isFinite(size) && size >= 4 && size <= 200) next.fontSize = size;
-    if (typeof item.color === "string" && /^#[0-9a-f]{6}$/i.test(item.color)) {
-      next.color = item.color;
-    }
-    return Object.keys(next).length > 0 ? next : undefined;
-  };
-  const part = (input: unknown): HeaderFooterText => {
-    const item = (input && typeof input === "object" ? input : {}) as Partial<HeaderFooterText>;
-    const format = textFormatOf(item.format);
-    return {
-      left: typeof item.left === "string" ? item.left : "",
-      center: typeof item.center === "string" ? item.center : "",
-      right: typeof item.right === "string" ? item.right : "",
-      ...(Array.isArray(item.images) && item.images.length > 0
-        ? { images: item.images.filter((src): src is string => typeof src === "string") }
-        : {}),
-      ...(format ? { format } : {}),
-    };
-  };
-  const paperSizes: PaperSize[] = ["A4", "F4", "Letter"];
-  const parseSectionPage = (input: unknown): SectionPageSetup | undefined => {
-    if (!input || typeof input !== "object") return undefined;
-    const item = input as Partial<SectionPageSetup>;
-    if (!paperSizes.includes(item.paper as PaperSize)) return undefined;
-    if (item.orientation !== "portrait" && item.orientation !== "landscape") return undefined;
-    const margins = item.margins;
-    if (!margins || typeof margins !== "object") return undefined;
-    const sides = [margins.top, margins.right, margins.bottom, margins.left].map(Number);
-    if (!sides.every((value) => Number.isFinite(value))) return undefined;
-    return {
-      paper: item.paper as PaperSize,
-      orientation: item.orientation,
-      margins: {
-        top: Math.max(0, Math.min(100, sides[0] ?? 25.4)),
-        right: Math.max(0, Math.min(100, sides[1] ?? 25.4)),
-        bottom: Math.max(0, Math.min(100, sides[2] ?? 25.4)),
-        left: Math.max(0, Math.min(100, sides[3] ?? 25.4)),
-      },
-    };
-  };
-  const formats: PageNumberFormat[] = [
-    "decimal",
-    "roman-lower",
-    "roman-upper",
-    "letters-lower",
-    "letters-upper",
-  ];
-  const number = (input: unknown, fallback: number) => {
-    const parsed = Number(input);
-    return Number.isFinite(parsed) ? parsed : fallback;
-  };
-  const formatOf = (input: unknown): PageNumberFormat =>
-    formats.includes(input as PageNumberFormat) ? (input as PageNumberFormat) : "decimal";
-  const parsePageNumber = (input: unknown, fallback: PageNumberConfig): PageNumberConfig => {
-    const item = (input && typeof input === "object" ? input : {}) as Partial<PageNumberConfig>;
-    return {
-      margin: item.margin === "left" || item.margin === "right" ? item.margin : null,
-      format: formatOf(item.format ?? fallback.format),
-      startAt: Math.max(0, Math.round(number(item.startAt, fallback.startAt))),
-    };
-  };
-  const pageNumber = parsePageNumber(raw.pageNumber, {
-    margin: null,
-    format: "decimal",
-    startAt: 1,
-  });
-  const sections: HeaderFooterSection[] = [];
-  if (Array.isArray(raw.sections)) {
-    const seen = new Set<number>();
-    const sorted = raw.sections
-      .map((input) =>
-        (input && typeof input === "object" ? input : {}) as Partial<HeaderFooterSection>,
-      )
-      .filter((item) => Number.isFinite(Number(item.startPage)))
-      .sort((first, second) => Number(first.startPage) - Number(second.startPage));
-    for (const item of sorted) {
-      const startPage = Math.max(2, Math.round(Number(item.startPage)));
-      if (seen.has(startPage)) continue;
-      seen.add(startPage);
-      const page = parseSectionPage(item.page);
-      sections.push({
-        startPage,
-        header: part(item.header),
-        footer: part(item.footer),
-        ...(item.firstHeader ? { firstHeader: part(item.firstHeader) } : {}),
-        ...(item.firstFooter ? { firstFooter: part(item.firstFooter) } : {}),
-        ...(item.evenHeader ? { evenHeader: part(item.evenHeader) } : {}),
-        ...(item.evenFooter ? { evenFooter: part(item.evenFooter) } : {}),
-        pageNumber: parsePageNumber(item.pageNumber, {
-          margin: null,
-          format: pageNumber.format,
-          startAt: pageNumber.startAt + startPage - 1,
-        }),
-        ...(page ? { page } : {}),
-      });
-    }
-  }
-  return {
-    header: part(raw.header),
-    footer: part(raw.footer),
-    ...(raw.firstHeader ? { firstHeader: part(raw.firstHeader) } : {}),
-    ...(raw.firstFooter ? { firstFooter: part(raw.firstFooter) } : {}),
-    ...(raw.evenHeader ? { evenHeader: part(raw.evenHeader) } : {}),
-    ...(raw.evenFooter ? { evenFooter: part(raw.evenFooter) } : {}),
-    differentFirst: Boolean(raw.differentFirst),
-    differentOddEven: Boolean(raw.differentOddEven),
-    showDocumentText: raw.showDocumentText !== false,
-    headerFromTop: Math.max(0, Math.min(100, number(raw.headerFromTop, DEFAULT_HEADER_FOOTER.headerFromTop))),
-    footerFromBottom: Math.max(
-      0,
-      Math.min(100, number(raw.footerFromBottom, DEFAULT_HEADER_FOOTER.footerFromBottom)),
-    ),
-    pageNumber,
-    ...(sections.length > 0 ? { sections } : {}),
-  };
-}
-
 export function getHeaderFooterPart(
   config: HeaderFooterConfig,
   slot: HeaderFooterSlot,
@@ -435,6 +321,9 @@ function resolveHeaderFooterText(
 }
 
 function headerFooterPartIsEmpty(part: HeaderFooterText): boolean {
+  if (typeof part.html === "string" && part.html.trim().length > 0) {
+    return !htmlHasContent(part.html) && (part.images?.length ?? 0) === 0;
+  }
   return (
     !part.left.trim() &&
     !part.center.trim() &&
@@ -445,7 +334,23 @@ function headerFooterPartIsEmpty(part: HeaderFooterText): boolean {
 
 function stripPageTokens(part: HeaderFooterText): HeaderFooterText {
   const clean = (value: string) => value.replace(/\{PAGE\}/g, "");
-  return { ...part, left: clean(part.left), center: clean(part.center), right: clean(part.right) };
+  return {
+    ...part,
+    left: clean(part.left),
+    center: clean(part.center),
+    right: clean(part.right),
+    ...(typeof part.html === "string" ? { html: clean(part.html) } : {}),
+  };
+}
+
+function resolveHeaderFooterHtml(
+  html: string,
+  pageNumberText: string,
+  context: HeaderFooterRenderInfo,
+): string {
+  return html.replace(/\{[A-Z_]+(?::[^}]+)?\}/g, (match) =>
+    escapeHtml(resolveHeaderFooterText(match, pageNumberText, context)),
+  );
 }
 
 interface HeaderFooterRowProps {
@@ -456,7 +361,7 @@ interface HeaderFooterRowProps {
   fontSize: string;
 }
 
-/** Read-only header/footer line: left, center and right text plus images. */
+/** Read-only unified header/footer content. */
 function HeaderFooterRow({
   part,
   pageNumberText,
@@ -466,8 +371,22 @@ function HeaderFooterRow({
 }: HeaderFooterRowProps) {
   const resolved = (text: string) => resolveHeaderFooterText(text, pageNumberText, context);
   const rowStyle = headerFooterTextStyle(part, fontFamily, fontSize);
+  if (typeof part.html === "string" && htmlHasContent(part.html)) {
+    const html = resolveHeaderFooterHtml(part.html, pageNumberText, context);
+    return (
+      <div
+        className={cn(HF_CONTENT_CLASS, "w-full leading-snug")}
+        style={rowStyle}
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    );
+  }
+  const legacyText = [part.left, part.center, part.right]
+    .map(resolved)
+    .filter((text) => text.trim().length > 0)
+    .join("  ");
   return (
-    <div className="flex w-full flex-col gap-1" style={rowStyle}>
+    <div className={cn(HF_CONTENT_CLASS, "flex w-full flex-col gap-1 leading-snug")} style={rowStyle}>
       {part.images && part.images.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1">
           {part.images.map((src, index) => (
@@ -481,14 +400,7 @@ function HeaderFooterRow({
           ))}
         </div>
       ) : null}
-      <div
-        className="grid w-full grid-cols-3 items-end gap-2 leading-snug"
-        style={{ color: rowStyle.color }}
-      >
-        <span className="whitespace-pre-wrap text-left">{resolved(part.left)}</span>
-        <span className="whitespace-pre-wrap text-center">{resolved(part.center)}</span>
-        <span className="whitespace-pre-wrap text-right">{resolved(part.right)}</span>
-      </div>
+      {legacyText ? <div className="whitespace-pre-wrap">{legacyText}</div> : null}
     </div>
   );
 }
@@ -577,11 +489,6 @@ export function HeaderFooterSheetMarks({
   );
 }
 
-export interface HeaderFooterLayerHandle {
-  insertText: (text: string) => void;
-  focusSegment: (segment: HeaderFooterAlign) => void;
-}
-
 export interface HeaderFooterEditTarget {
   slot: HeaderFooterSlot;
   variant: HeaderFooterVariant;
@@ -594,322 +501,187 @@ interface HeaderFooterLayerProps {
   pageCount: number;
   pages: PageGeometry[];
   editing: HeaderFooterEditTarget | null;
-  activeSegment: HeaderFooterAlign;
-  onSegmentFocus: (segment: HeaderFooterAlign) => void;
+  editor: Editor | null;
   onStartEdit: (slot: HeaderFooterSlot, variant: HeaderFooterVariant, pageIndex: number) => void;
-  onChangePart: (
-    slot: HeaderFooterSlot,
-    variant: HeaderFooterVariant,
-    patch: Partial<HeaderFooterText>,
-    sectionIndex?: number,
-  ) => void;
   renderInfo: HeaderFooterRenderInfo;
   fontFamily: string;
   fontSize: string;
-  onRemoveImage: (
-    slot: HeaderFooterSlot,
-    variant: HeaderFooterVariant,
-    index: number,
-    sectionIndex?: number,
-  ) => void;
 }
 
 /** Interactive header/footer layer shown on every sheet of the paginated editor. */
-export const HeaderFooterLayer = forwardRef<HeaderFooterLayerHandle, HeaderFooterLayerProps>(
-  function HeaderFooterLayer(
-    {
-      config,
-      pageCount,
-      pages: pageGeometries,
-      editing,
-      activeSegment,
-      onSegmentFocus,
-      onStartEdit,
-      onChangePart,
-      renderInfo,
-      fontFamily,
-      fontSize,
-      onRemoveImage,
-    },
-    ref,
-  ) {
-    const inputRefs = useRef<Record<HeaderFooterAlign, HTMLInputElement | null>>({
-      left: null,
-      center: null,
-      right: null,
-    });
-    const latest = useRef({ config, editing, activeSegment, onChangePart });
-    latest.current = { config, editing, activeSegment, onChangePart };
+export function HeaderFooterLayer({
+  config,
+  pageCount,
+  pages: pageGeometries,
+  editing,
+  editor,
+  onStartEdit,
+  renderInfo,
+  fontFamily,
+  fontSize,
+}: HeaderFooterLayerProps) {
+  const headerFromTopPx = mmToPx(config.headerFromTop);
+  const footerFromBottomPx = mmToPx(config.footerFromBottom);
+  const emptyGeometry: PageGeometry = {
+    top: 0,
+    width: 0,
+    height: 1,
+    marginTop: 0,
+    marginRight: 0,
+    marginBottom: 0,
+    marginLeft: 0,
+  };
+  const geometryAt = (index: number): PageGeometry =>
+    pageGeometries[Math.min(index, pageGeometries.length - 1)] ?? emptyGeometry;
+  const pageIndexes = Array.from({ length: Math.max(1, pageCount) }, (_, index) => index);
 
-    const insertText = (text: string) => {
-      const { editing: currentEditing, activeSegment: segment } = latest.current;
-      if (!currentEditing) return;
-      const input = inputRefs.current[segment];
-      const sectionIndex = sectionIndexForPage(
-        latest.current.config,
-        currentEditing.pageIndex,
-      );
-      const part = getHeaderFooterPart(
-        latest.current.config,
-        currentEditing.slot,
-        currentEditing.variant,
-        sectionIndex,
-      );
-      const value = part[segment];
-      const start = input?.selectionStart ?? value.length;
-      const end = input?.selectionEnd ?? value.length;
-      const next = `${value.slice(0, start)}${text}${value.slice(end)}`;
-      latest.current.onChangePart(
-        currentEditing.slot,
-        currentEditing.variant,
-        { [segment]: next },
-        sectionIndex,
-      );
-      requestAnimationFrame(() => {
-        const target = inputRefs.current[segment];
-        if (!target) return;
-        target.focus();
-        const caret = start + text.length;
-        try {
-          target.setSelectionRange(caret, caret);
-        } catch {
-          // ignore caret failures
-        }
-      });
-    };
-
-    useImperativeHandle(ref, () => ({
-      insertText,
-      focusSegment: (segment) => {
-        inputRefs.current[segment]?.focus();
-      },
-    }));
-
-    const headerFromTopPx = mmToPx(config.headerFromTop);
-    const footerFromBottomPx = mmToPx(config.footerFromBottom);
-    const emptyGeometry: PageGeometry = {
-      top: 0,
-      width: 0,
-      height: 1,
-      marginTop: 0,
-      marginRight: 0,
-      marginBottom: 0,
-      marginLeft: 0,
-    };
-    const geometryAt = (index: number): PageGeometry =>
-      pageGeometries[Math.min(index, pageGeometries.length - 1)] ?? emptyGeometry;
-    const pageIndexes = Array.from({ length: Math.max(1, pageCount) }, (_, index) => index);
-    const editSection = editing ? sectionIndexForPage(config, editing.pageIndex) : -1;
-
-    const renderEditBox = (
-      slot: HeaderFooterSlot,
-      variant: HeaderFooterVariant,
-      sheetIndex: number,
-    ) => {
-      const pageSection = sectionIndexForPage(config, sheetIndex);
-      const part = getHeaderFooterPart(config, slot, variant, pageSection);
-      const geometry = geometryAt(sheetIndex);
-      const boxStyle = headerFooterTextStyle(part, fontFamily, fontSize);
-      const inputStyle: CSSProperties = {
-        fontWeight: boxStyle.fontWeight,
-        fontStyle: boxStyle.fontStyle,
-        textDecoration: boxStyle.textDecoration,
-        color: boxStyle.color,
-      };
-      return (
-        <div
-          data-hf-editor={slot}
-          className="pointer-events-auto rounded-[4px] border border-brand bg-white/95 px-2 py-1.5 shadow-float"
-          style={{
-            position: "absolute",
-            left: geometry.marginLeft,
-            right: geometry.marginRight,
-            ...(slot === "header"
-              ? { top: geometry.top + headerFromTopPx }
-              : {
-                  top: geometry.top + geometry.height - footerFromBottomPx,
-                  transform: "translateY(-100%)",
-                }),
-            ...boxStyle,
-            zIndex: 6,
-          }}
-          onDoubleClick={(event) => event.stopPropagation()}
-        >
-          <div className="grid grid-cols-3 gap-1.5">
-            {(["left", "center", "right"] as HeaderFooterAlign[]).map((segment) => (
-              <input
-                key={segment}
-                ref={(element) => {
-                  inputRefs.current[segment] = element;
-                }}
-                type="text"
-                value={part[segment]}
-                aria-label={`${slot === "header" ? "Header" : "Footer"} ${
-                  segment === "left" ? "kiri" : segment === "center" ? "tengah" : "kanan"
-                }`}
-                title={
-                  segment === "left"
-                    ? "Teks kiri"
-                    : segment === "center"
-                      ? "Teks tengah"
-                      : "Teks kanan"
-                }
-                placeholder={
-                  segment === "left" ? "Kiri" : segment === "center" ? "Tengah" : "Kanan"
-                }
-                onFocus={() => onSegmentFocus(segment)}
-                onChange={(event) =>
-                  onChangePart(slot, variant, { [segment]: event.target.value }, pageSection)
-                }
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") event.currentTarget.blur();
-                }}
-                style={inputStyle}
-                className={cn(
-                  "h-6 w-full min-w-0 rounded-[3px] border-b bg-transparent px-1 text-[#111827] outline-none placeholder:text-neutral-300",
-                  activeSegment === segment ? "border-brand" : "border-line",
-                  segment === "left"
-                    ? "text-left"
-                    : segment === "center"
-                      ? "text-center"
-                      : "text-right",
-                )}
-              />
-            ))}
-          </div>
-          {part.images && part.images.length > 0 ? (
-            <div className="mt-1 flex flex-wrap items-center gap-1.5">
-              {part.images.map((src, imageIndex) => (
-                <span key={`${imageIndex}-${src.slice(0, 24)}`} className="relative inline-flex">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={src} alt="" className="max-h-12 w-auto object-contain" />
-                  <button
-                    type="button"
-                    title="Hapus gambar"
-                    aria-label="Hapus gambar header/footer"
-                    onClick={() => onRemoveImage(slot, variant, imageIndex, pageSection)}
-                    className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-line bg-white text-muted hover:text-danger"
-                  >
-                    <X className="h-2.5 w-2.5" />
-                  </button>
-                </span>
-              ))}
-            </div>
-          ) : null}
-          <p className="mt-1 text-[9.5px] text-faint">
-            Klik dua kali isi dokumen atau tekan Esc untuk selesai.
-          </p>
-        </div>
-      );
-    };
-
+  const renderEditBox = (
+    slot: HeaderFooterSlot,
+    _variant: HeaderFooterVariant,
+    sheetIndex: number,
+  ) => {
+    const pageSection = sectionIndexForPage(config, sheetIndex);
+    const part = getHeaderFooterPart(config, slot, _variant, pageSection);
+    const geometry = geometryAt(sheetIndex);
+    const boxStyle = headerFooterTextStyle(part, fontFamily, fontSize);
     return (
-      <div className="pointer-events-none absolute inset-0 z-[3]" data-hf-layer="1">
-        {pageIndexes.map((index) => {
-          const variant = variantForPage(index, config);
-          const pageSection = sectionIndexForPage(config, index);
-          const header = getHeaderFooterPart(config, "header", variant, pageSection);
-          const footer = getHeaderFooterPart(config, "footer", variant, pageSection);
-          const pageNumberInfo = pageNumberForPage(config, index);
-          const pageNumberText = pageNumberInfo.text;
-          const geometry = geometryAt(index);
-          const y = geometry.top;
-          const showEditor = Boolean(editing) && editSection === pageSection && editing?.variant === variant;
-          const editingVariant = editing?.variant ?? "default";
-          const sideStyle: CSSProperties = {
-            position: "absolute",
-            left: geometry.marginLeft,
-            right: geometry.marginRight,
-          };
-          const footerContext: HeaderFooterRenderInfo = {
-            ...renderInfo,
-            totalPages: pageCount,
-          };
-          return (
-            <div key={index}>
-              {editing && editing.slot === "header" && showEditor ? (
-                renderEditBox("header", editingVariant, index)
-              ) : (
-                <div
-                  role="button"
-                  tabIndex={-1}
-                  title="Klik dua kali untuk mengedit header"
-                  aria-label={`Area header halaman ${index + 1}`}
-                  onDoubleClick={() => onStartEdit("header", variant, index)}
-                  className="pointer-events-auto cursor-text rounded-[3px] px-0.5 py-0.5 outline-none transition-colors hover:bg-brand/[0.04] hover:ring-1 hover:ring-dashed hover:ring-brand/40"
-                  style={{ ...sideStyle, top: y + headerFromTopPx, zIndex: 4 }}
-                >
-                  {headerFooterPartIsEmpty(header) ? (
-                    <span className="block text-[9.5px] italic text-neutral-400/80">
-                      Klik dua kali untuk menambah header
-                    </span>
-                  ) : (
-                    <HeaderFooterRow
-                      part={header}
-                      pageNumberText={pageNumberText}
-                      context={footerContext}
-                      fontFamily={fontFamily}
-                      fontSize={fontSize}
-                    />
-                  )}
-                </div>
-              )}
-              {editing && editing.slot === "footer" && showEditor ? (
-                renderEditBox("footer", editingVariant, index)
-              ) : (
-                <div
-                  role="button"
-                  tabIndex={-1}
-                  title="Klik dua kali untuk mengedit footer"
-                  aria-label={`Area footer halaman ${index + 1}`}
-                  onDoubleClick={() => onStartEdit("footer", variant, index)}
-                  className="pointer-events-auto cursor-text rounded-[3px] px-0.5 py-0.5 outline-none transition-colors hover:bg-brand/[0.04] hover:ring-1 hover:ring-dashed hover:ring-brand/40"
-                  style={{
-                    ...sideStyle,
-                    top: y + geometry.height - footerFromBottomPx,
-                    transform: "translateY(-100%)",
-                    zIndex: 4,
-                  }}
-                >
-                  {headerFooterPartIsEmpty(footer) ? (
-                    <span className="block text-[9.5px] italic text-neutral-400/80">
-                      Klik dua kali untuk menambah footer
-                    </span>
-                  ) : (
-                    <HeaderFooterRow
-                      part={footer}
-                      pageNumberText={pageNumberText}
-                      context={footerContext}
-                      fontFamily={fontFamily}
-                      fontSize={fontSize}
-                    />
-                  )}
-                </div>
-              )}
-              {pageNumberInfo.pageNumber.margin ? (
-                <div
-                  className="pointer-events-none absolute z-[4]"
-                  style={{
-                    top: y + geometry.height / 2,
-                    ...(pageNumberInfo.pageNumber.margin === "left"
-                      ? { left: Math.max(4, geometry.marginLeft / 2 - 6) }
-                      : { right: Math.max(4, geometry.marginRight / 2 - 6) }),
-                    transform: "translateY(-50%)",
-                    fontFamily,
-                    fontSize,
-                    color: "#111827",
-                  }}
-                >
-                  {pageNumberText}
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
+      <div
+        data-hf-editor={slot}
+        className="pointer-events-auto rounded-[4px] border border-brand bg-white/95 px-2 py-1.5 shadow-float"
+        style={{
+          position: "absolute",
+          left: geometry.marginLeft,
+          right: geometry.marginRight,
+          ...(slot === "header"
+            ? { top: geometry.top + headerFromTopPx }
+            : {
+                top: geometry.top + geometry.height - footerFromBottomPx,
+                transform: "translateY(-100%)",
+              }),
+          ...boxStyle,
+          zIndex: 6,
+        }}
+        onDoubleClick={(event) => event.stopPropagation()}
+      >
+        <div className={HF_CONTENT_CLASS}>
+          <EditorContent editor={editor} />
+        </div>
+        <p className="mt-1 text-[9.5px] text-faint">
+          Klik dua kali isi dokumen atau tekan Esc untuk selesai.
+        </p>
       </div>
     );
-  },
-);
+  };
+
+  return (
+    <div className="pointer-events-none absolute inset-0 z-[3]" data-hf-layer="1">
+      {pageIndexes.map((index) => {
+        const variant = variantForPage(index, config);
+        const pageSection = sectionIndexForPage(config, index);
+        const header = getHeaderFooterPart(config, "header", variant, pageSection);
+        const footer = getHeaderFooterPart(config, "footer", variant, pageSection);
+        const pageNumberInfo = pageNumberForPage(config, index);
+        const pageNumberText = pageNumberInfo.text;
+        const geometry = geometryAt(index);
+        const y = geometry.top;
+        const showEditor =
+          Boolean(editing) &&
+          editing?.pageIndex === index &&
+          editing?.variant === variant;
+        const editingVariant = editing?.variant ?? "default";
+        const sideStyle: CSSProperties = {
+          position: "absolute",
+          left: geometry.marginLeft,
+          right: geometry.marginRight,
+        };
+        const footerContext: HeaderFooterRenderInfo = {
+          ...renderInfo,
+          totalPages: pageCount,
+        };
+        return (
+          <div key={index}>
+            {editing && editing.slot === "header" && showEditor ? (
+              renderEditBox("header", editingVariant, index)
+            ) : (
+              <div
+                role="button"
+                tabIndex={-1}
+                title="Klik dua kali untuk mengedit header"
+                aria-label={`Area header halaman ${index + 1}`}
+                onDoubleClick={() => onStartEdit("header", variant, index)}
+                className="pointer-events-auto cursor-text rounded-[3px] px-0.5 py-0.5 outline-none transition-colors hover:bg-brand/[0.04] hover:ring-1 hover:ring-dashed hover:ring-brand/40"
+                style={{ ...sideStyle, top: y + headerFromTopPx, zIndex: 4 }}
+              >
+                {headerFooterPartIsEmpty(header) ? (
+                  <span className="block text-[9.5px] italic text-neutral-400/80">
+                    Klik dua kali untuk menambah header
+                  </span>
+                ) : (
+                  <HeaderFooterRow
+                    part={header}
+                    pageNumberText={pageNumberText}
+                    context={footerContext}
+                    fontFamily={fontFamily}
+                    fontSize={fontSize}
+                  />
+                )}
+              </div>
+            )}
+            {editing && editing.slot === "footer" && showEditor ? (
+              renderEditBox("footer", editingVariant, index)
+            ) : (
+              <div
+                role="button"
+                tabIndex={-1}
+                title="Klik dua kali untuk mengedit footer"
+                aria-label={`Area footer halaman ${index + 1}`}
+                onDoubleClick={() => onStartEdit("footer", variant, index)}
+                className="pointer-events-auto cursor-text rounded-[3px] px-0.5 py-0.5 outline-none transition-colors hover:bg-brand/[0.04] hover:ring-1 hover:ring-dashed hover:ring-brand/40"
+                style={{
+                  ...sideStyle,
+                  top: y + geometry.height - footerFromBottomPx,
+                  transform: "translateY(-100%)",
+                  zIndex: 4,
+                }}
+              >
+                {headerFooterPartIsEmpty(footer) ? (
+                  <span className="block text-[9.5px] italic text-neutral-400/80">
+                    Klik dua kali untuk menambah footer
+                  </span>
+                ) : (
+                  <HeaderFooterRow
+                    part={footer}
+                    pageNumberText={pageNumberText}
+                    context={footerContext}
+                    fontFamily={fontFamily}
+                    fontSize={fontSize}
+                  />
+                )}
+              </div>
+            )}
+            {pageNumberInfo.pageNumber.margin ? (
+              <div
+                className="pointer-events-none absolute z-[4]"
+                style={{
+                  top: y + geometry.height / 2,
+                  ...(pageNumberInfo.pageNumber.margin === "left"
+                    ? { left: Math.max(4, geometry.marginLeft / 2 - 6) }
+                    : { right: Math.max(4, geometry.marginRight / 2 - 6) }),
+                  transform: "translateY(-50%)",
+                  fontFamily,
+                  fontSize,
+                  color: "#111827",
+                }}
+              >
+                {pageNumberText}
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 /* -------------------------------------------------------------------------- */
 /* Toolbar panel                                                              */
@@ -961,18 +733,33 @@ const BUILTIN_HEADERS: Array<{ label: string; hint: string; build: () => HeaderF
   { label: "Kosong", hint: "Hapus isi header", build: () => emptyHeaderFooterText() },
   {
     label: "Kop surat",
-    hint: "{DOCUMENT_TITLE} di kiri, {DATE} di kanan",
-    build: () => ({ left: "{DOCUMENT_TITLE}", center: "", right: "{DATE}" }),
+    hint: "{DOCUMENT_TITLE} dan {DATE} dalam satu area",
+    build: () => ({
+      left: "",
+      center: "",
+      right: "",
+      html: "<p>{DOCUMENT_TITLE} &nbsp;—&nbsp; {DATE}</p>",
+    }),
   },
   {
     label: "Judul bab",
-    hint: "Judul bab aktif di tengah",
-    build: () => ({ left: "", center: "{STYLE_REF}", right: "" }),
+    hint: "Judul bab aktif",
+    build: () => ({
+      left: "",
+      center: "",
+      right: "",
+      html: "<p style=\"text-align: center\">{STYLE_REF}</p>",
+    }),
   },
   {
     label: "Catatan berulang",
-    hint: "{DOCUMENT_TITLE} di kanan",
-    build: () => ({ left: "", center: "", right: "{DOCUMENT_TITLE}" }),
+    hint: "{DOCUMENT_TITLE}",
+    build: () => ({
+      left: "",
+      center: "",
+      right: "",
+      html: "<p style=\"text-align: right\">{DOCUMENT_TITLE}</p>",
+    }),
   },
 ];
 
@@ -980,22 +767,33 @@ const BUILTIN_FOOTERS: Array<{ label: string; hint: string; build: () => HeaderF
   { label: "Kosong", hint: "Hapus isi footer", build: () => emptyHeaderFooterText() },
   {
     label: "Nomor halaman",
-    hint: "Nomor halaman di tengah",
-    build: () => ({ left: "", center: "{PAGE}", right: "" }),
+    hint: "Nomor halaman {PAGE}",
+    build: () => ({
+      left: "",
+      center: "",
+      right: "",
+      html: "<p style=\"text-align: center\">{PAGE}</p>",
+    }),
   },
   {
     label: "Hak cipta",
-    hint: "© {YEAR} di kiri, Halaman {PAGE} dari {NUMPAGES} di kanan",
+    hint: "© {YEAR} Instansi dan Halaman {PAGE} dari {NUMPAGES}",
     build: () => ({
-      left: "© {YEAR} Instansi",
+      left: "",
       center: "",
-      right: "Halaman {PAGE} dari {NUMPAGES}",
+      right: "",
+      html: "<p>© {YEAR} Instansi &nbsp;—&nbsp; Halaman {PAGE} dari {NUMPAGES}</p>",
     }),
   },
   {
     label: "Alamat instansi",
-    hint: "Alamat di kiri, {PAGE} di kanan",
-    build: () => ({ left: "Alamat instansi", center: "", right: "{PAGE}" }),
+    hint: "Alamat instansi dan {PAGE}",
+    build: () => ({
+      left: "",
+      center: "",
+      right: "",
+      html: "<p>Alamat instansi &nbsp;—&nbsp; {PAGE}</p>",
+    }),
   },
 ];
 
@@ -1020,17 +818,13 @@ type HfMenu =
   | "dateTime"
   | "docInfo"
   | "quickParts"
-  | "pictures"
-  | "online"
   | "headerPosition"
   | "footerPosition"
-  | "alignTab"
   | null;
 
 export interface HeaderFooterPanelProps {
   config: HeaderFooterConfig;
   editing: HeaderFooterEditTarget | null;
-  activeSegment: HeaderFooterAlign;
   pageCount: number;
   onChange: (patch: Partial<HeaderFooterConfig>) => void;
   onChangePart: (
@@ -1041,14 +835,12 @@ export interface HeaderFooterPanelProps {
   ) => void;
   onChangePageNumber: (patch: Partial<PageNumberConfig>) => void;
   onStartEdit: (slot: HeaderFooterSlot, variant: HeaderFooterVariant, pageIndex?: number) => void;
-  onSetSegment: (segment: HeaderFooterAlign) => void;
   onInsertText: (text: string) => void;
-  onAddImage: (src: string) => void;
-  onRemoveImage: (
+  onInsertToken: (
     slot: HeaderFooterSlot,
     variant: HeaderFooterVariant,
-    index: number,
-    sectionIndex?: number,
+    pageIndex: number,
+    token: string,
   ) => void;
   onAddSection: () => void;
   onRemoveSection: (sectionIndex: number) => void;
@@ -1136,16 +928,13 @@ function HfSlotMenu({
 export function HeaderFooterPanel({
   config,
   editing,
-  activeSegment,
   pageCount,
   onChange,
   onChangePart,
   onChangePageNumber,
   onStartEdit,
-  onSetSegment,
   onInsertText,
-  onAddImage,
-  onRemoveImage,
+  onInsertToken,
   onAddSection,
   onRemoveSection,
   onClose,
@@ -1153,8 +942,6 @@ export function HeaderFooterPanel({
   const [open, setOpen] = useState<HfMenu>(null);
   const [datePattern, setDatePattern] = useState<string>("dd/MM/yyyy HH:mm");
   const [autoDate, setAutoDate] = useState(true);
-  const [onlineUrl, setOnlineUrl] = useState("");
-  const [pictureError, setPictureError] = useState<string | null>(null);
   const menuRefs: Record<Exclude<HfMenu, null>, RefObject<HTMLDivElement | null>> = {
     header: useRef<HTMLDivElement | null>(null),
     footer: useRef<HTMLDivElement | null>(null),
@@ -1162,11 +949,8 @@ export function HeaderFooterPanel({
     dateTime: useRef<HTMLDivElement | null>(null),
     docInfo: useRef<HTMLDivElement | null>(null),
     quickParts: useRef<HTMLDivElement | null>(null),
-    pictures: useRef<HTMLDivElement | null>(null),
-    online: useRef<HTMLDivElement | null>(null),
     headerPosition: useRef<HTMLDivElement | null>(null),
     footerPosition: useRef<HTMLDivElement | null>(null),
-    alignTab: useRef<HTMLDivElement | null>(null),
   };
   useDismissOnOutside(open !== null, () => setOpen(null), Object.values(menuRefs));
   const toggle = (key: Exclude<HfMenu, null>) =>
@@ -1199,27 +983,13 @@ export function HeaderFooterPanel({
   const fieldClass =
     "h-7 w-full rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40";
 
-  const placeToken = (
-    slot: HeaderFooterSlot,
-    token: string,
-    preferredSegment?: HeaderFooterAlign,
-  ) => {
+  const placeToken = (slot: HeaderFooterSlot, token: string) => {
     onChangePageNumber({ margin: null });
     if (editing && editing.slot === slot && editing.variant === targetVariant) {
       onInsertText(token);
       return;
     }
-    const segment = preferredSegment ?? activeSegment;
-    const part = getHeaderFooterPart(config, slot, targetVariant, targetSection);
-    onChangePart(
-      slot,
-      targetVariant,
-      { [segment]: `${part[segment]}${token}` },
-      targetSection,
-    );
-    if (!editing || editing.slot !== slot || editing.variant !== targetVariant) {
-      onStartEdit(slot, targetVariant, targetPageIndex);
-    }
+    onInsertToken(slot, targetVariant, targetPageIndex, token);
   };
 
   const clearSlot = (slot: HeaderFooterSlot) => {
@@ -1230,6 +1000,7 @@ export function HeaderFooterPanel({
         left: "",
         center: "",
         right: "",
+        html: "",
         images: [],
       },
       targetSection,
@@ -1268,36 +1039,17 @@ export function HeaderFooterPanel({
       for (const slot of ["header", "footer"] as HeaderFooterSlot[]) {
         const part = getHeaderFooterPart(config, slot, variant, targetSection);
         const cleaned = stripPageTokens(part);
-        if (cleaned.left !== part.left || cleaned.center !== part.center || cleaned.right !== part.right) {
+        if (
+          cleaned.left !== part.left ||
+          cleaned.center !== part.center ||
+          cleaned.right !== part.right ||
+          cleaned.html !== part.html
+        ) {
           onChangePart(slot, variant, cleaned, targetSection);
         }
       }
     }
     onChangePageNumber({ margin: null });
-  };
-
-  const pickPicture = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      setPictureError("File harus berupa gambar.");
-      return;
-    }
-    if (file.size > MAX_HF_IMAGE_BYTES) {
-      setPictureError("Ukuran gambar maksimal 2 MB.");
-      return;
-    }
-    setPictureError(null);
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        onAddImage(reader.result);
-        closeMenu();
-      }
-    };
-    reader.onerror = () => setPictureError("Gagal membaca file gambar.");
-    reader.readAsDataURL(file);
   };
 
   const insertDateTime = () => {
@@ -1380,7 +1132,7 @@ export function HeaderFooterPanel({
                 type="button"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => {
-                  placeToken("header", "{PAGE}", "center");
+                  placeToken("header", "{PAGE}");
                   closeMenu();
                 }}
                 className={HF_ACTION_CLASS}
@@ -1391,7 +1143,7 @@ export function HeaderFooterPanel({
                 type="button"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => {
-                  placeToken("footer", "{PAGE}", "right");
+                  placeToken("footer", "{PAGE}");
                   closeMenu();
                 }}
                 className={HF_ACTION_CLASS}
@@ -1661,80 +1413,6 @@ export function HeaderFooterPanel({
         ) : null}
       </div>
 
-      <div ref={menuRefs.pictures} className="relative">
-        <HfIconButton
-          title="Pictures: sisipkan gambar dari komputer"
-          active={open === "pictures"}
-          onClick={() => toggle("pictures")}
-        >
-          <ImagePlus className="h-3.5 w-3.5" />
-        </HfIconButton>
-        {open === "pictures" ? (
-          <div className={cn(HF_POPOVER_CLASS, "w-[15rem]")}>
-            <p className="mb-1.5 text-[11px] font-semibold text-ink">Pictures</p>
-            <p className="mb-2 text-[10.5px] leading-relaxed text-muted">
-              Gambar masuk ke {targetLabel}. Cocok untuk logo atau tanda air.
-            </p>
-            <label className="flex h-8 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[4px] border border-dashed border-line-strong bg-warm/40 text-[11px] text-muted transition-colors hover:border-brand hover:text-brand">
-              <ImagePlus className="h-3.5 w-3.5" />
-              Pilih file gambar
-              <input
-                type="file"
-                accept="image/*"
-                aria-label="Pilih file gambar header atau footer"
-                className="sr-only"
-                onChange={pickPicture}
-              />
-            </label>
-            <p className="mt-1 text-[10px] text-faint">Format gambar, maksimal 2 MB.</p>
-            {pictureError ? (
-              <p className="mt-1 text-[10.5px] text-danger">{pictureError}</p>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
-
-      <div ref={menuRefs.online} className="relative">
-        <HfIconButton
-          title="Online Pictures: sisipkan gambar dari internet"
-          active={open === "online"}
-          onClick={() => toggle("online")}
-        >
-          <Globe className="h-3.5 w-3.5" />
-        </HfIconButton>
-        {open === "online" ? (
-          <div className={cn(HF_POPOVER_CLASS, "w-[16rem]")}>
-            <p className="mb-1.5 text-[11px] font-semibold text-ink">Online Pictures</p>
-            <p className="mb-2 text-[10.5px] leading-relaxed text-muted">
-              Tempel tautan gambar dari internet. Gambar masuk ke {targetLabel}.
-            </p>
-            <div className="flex items-center gap-1">
-              <input
-                type="url"
-                aria-label="URL gambar online"
-                placeholder="https://..."
-                value={onlineUrl}
-                onChange={(event) => setOnlineUrl(event.target.value)}
-                className={cn(fieldClass, "min-w-0 flex-1")}
-              />
-              <button
-                type="button"
-                disabled={!/^https?:\/\//i.test(onlineUrl.trim())}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  onAddImage(onlineUrl.trim());
-                  setOnlineUrl("");
-                  closeMenu();
-                }}
-                className="h-7 shrink-0 rounded-[4px] bg-brand px-2.5 text-[11px] font-medium text-white transition-colors hover:bg-brand-strong disabled:opacity-40"
-              >
-                Sisipkan
-              </button>
-            </div>
-          </div>
-        ) : null}
-      </div>
-
       <HfDivider />
 
       {/* 3. Navigation group */}
@@ -1897,43 +1575,6 @@ export function HeaderFooterPanel({
           </div>
         ) : null}
       </div>
-      <div ref={menuRefs.alignTab} className="relative">
-        <HfIconButton
-          title="Insert Alignment Tab: pindah kursor ke kiri, tengah, atau kanan"
-          active={open === "alignTab"}
-          disabled={!editing}
-          onClick={() => toggle("alignTab")}
-        >
-          <TextCursorInput className="h-3.5 w-3.5" />
-        </HfIconButton>
-        {open === "alignTab" && editing ? (
-          <div className={cn(HF_POPOVER_CLASS, "w-[13rem]")}>
-            <p className="mb-1.5 text-[11px] font-semibold text-ink">Insert Alignment Tab</p>
-            <div className="grid grid-cols-3 gap-1">
-              {(["left", "center", "right"] as HeaderFooterAlign[]).map((segment) => (
-                <button
-                  key={segment}
-                  type="button"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    onSetSegment(segment);
-                    closeMenu();
-                  }}
-                  className={cn(
-                    "h-7 rounded-[4px] border text-[11px] transition-colors",
-                    activeSegment === segment
-                      ? "border-brand/50 bg-brand/10 text-brand"
-                      : "border-line text-muted hover:bg-warm hover:text-ink",
-                  )}
-                >
-                  {segment === "left" ? "Kiri" : segment === "center" ? "Tengah" : "Kanan"}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-      </div>
-
       <HfDivider />
 
       {/* 6. Close group */}
