@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
 import { getSuratWorkspace, listSuratVersions } from "@/features/surat/server";
 import { tablesWithFields } from "@/features/global-tables/server";
+import { listEditorDataTables } from "@/features/global-tables/editor-data";
 import { SuratWizard } from "@/features/surat/surat-wizard";
 
 export const dynamic = "force-dynamic";
@@ -31,6 +32,7 @@ export default async function SuratDetailPage({
       workspace={workspace}
       versions={listSuratVersions(id)}
       canAdmin={user?.role === "admin"}
+      dataTables={listEditorDataTables()}
       tables={tablesWithFields().map((table) => ({
         id: table.id,
         name: table.name,

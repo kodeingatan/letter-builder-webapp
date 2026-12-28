@@ -1,0 +1,631 @@
+import "server-only";
+import {
+  AlignmentType,
+  BorderStyle,
+  HeadingLevel,
+  PageBreak,
+  Paragraph,
+  Table,
+  TableCell,
+  TableLayoutType,
+  TableRow,
+  TextRun,
+  UnderlineType,
+  WidthType,
+} from "docx";
+import type { PageConfig } from "@/lib/documents/types";
+
+export type DocxBlock = Paragraph | Table;
+
+interface HtmlNode {
+  tag: string | null;
+  attrs: Record<string, string>;
+  children: HtmlNode[];
+  text?: string;
+}
+
+const VOID_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
+
+const INLINE_TAGS = new Set([
+  "a",
+  "abbr",
+  "b",
+  "bdi",
+  "bdo",
+  "cite",
+  "code",
+  "data",
+  "del",
+  "dfn",
+  "em",
+  "i",
+  "ins",
+  "kbd",
+  "mark",
+  "q",
+  "s",
+  "samp",
+  "small",
+  "span",
+  "strike",
+  "strong",
+  "sub",
+  "sup",
+  "time",
+  "u",
+  "var",
+]);
+
+const BLOCK_TAGS = new Set([
+  "address",
+  "article",
+  "aside",
+  "blockquote",
+  "div",
+  "dl",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "form",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "header",
+  "hr",
+  "li",
+  "main",
+  "nav",
+  "ol",
+  "p",
+  "pre",
+  "section",
+  "table",
+  "ul",
+]);
+
+const HEADING_LEVELS: Record<string, (typeof HeadingLevel)[keyof typeof HeadingLevel]> = {
+  h1: HeadingLevel.HEADING_1,
+  h2: HeadingLevel.HEADING_2,
+  h3: HeadingLevel.HEADING_3,
+  h4: HeadingLevel.HEADING_3,
+  h5: HeadingLevel.HEADING_3,
+  h6: HeadingLevel.HEADING_3,
+};
+
+const ENTITY_MAP: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  copy: "©",
+  reg: "®",
+  mdash: "—",
+  ndash: "–",
+  hellip: "…",
+  lsquo: "‘",
+  rsquo: "’",
+  ldquo: "“",
+  rdquo: "”",
+};
+
+function decodeEntities(value: string): string {
+  return value.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (match, code: string) => {
+    if (code.startsWith("#")) {
+      const numeric =
+        code[1]?.toLowerCase() === "x" ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
+      if (Number.isFinite(numeric) && numeric > 0) return String.fromCodePoint(numeric);
+      return match;
+    }
+    return ENTITY_MAP[code.toLowerCase()] ?? match;
+  });
+}
+
+function parseAttrs(source: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const regex = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(source))) {
+    const name = match[1]?.toLowerCase();
+    if (!name) continue;
+    const raw = match[2] ?? match[3] ?? match[4] ?? "";
+    attrs[name] = decodeEntities(raw);
+  }
+  return attrs;
+}
+
+/** Lightweight tolerant HTML parser (no DOM dependency, safe for server). */
+function parseHtml(html: string): HtmlNode {
+  const root: HtmlNode = { tag: null, attrs: {}, children: [] };
+  const stack: HtmlNode[] = [root];
+  const tokenRegex = /<!--[\s\S]*?-->|<![^>]*>|<\/?[a-zA-Z][^>]*>|[^<]+|</g;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRegex.exec(html))) {
+    const token = match[0];
+    if (!token) continue;
+    if (token.startsWith("<!--") || token.startsWith("<!")) continue;
+    if (token.startsWith("</")) {
+      const name = token.slice(2, -1).trim().toLowerCase();
+      for (let index = stack.length - 1; index > 0; index -= 1) {
+        if (stack[index].tag === name) {
+          stack.length = index;
+          break;
+        }
+      }
+      continue;
+    }
+    if (token.startsWith("<") && token.length > 1 && /[a-zA-Z]/.test(token[1])) {
+      const selfClosing = token.endsWith("/>");
+      const inner = token.slice(1, selfClosing ? -2 : -1).trim();
+      const nameMatch = /^([a-zA-Z][a-zA-Z0-9:-]*)/.exec(inner);
+      if (!nameMatch) continue;
+      const name = nameMatch[1].toLowerCase();
+      const attrs = parseAttrs(inner.slice(nameMatch[0].length));
+      const node: HtmlNode = { tag: name, attrs, children: [] };
+      stack[stack.length - 1].children.push(node);
+      if (!selfClosing && !VOID_TAGS.has(name)) stack.push(node);
+      continue;
+    }
+    const text = decodeEntities(token).replace(/\s+/g, " ");
+    if (text) stack[stack.length - 1].children.push({ tag: null, attrs: {}, children: [], text });
+  }
+  return root;
+}
+
+function parseStyle(style: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!style) return result;
+  for (const part of style.split(";")) {
+    const index = part.indexOf(":");
+    if (index < 0) continue;
+    const key = part.slice(0, index).trim().toLowerCase();
+    const value = part.slice(index + 1).trim();
+    if (key && value) result[key] = value;
+  }
+  return result;
+}
+
+function normalizeColor(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim().toLowerCase();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(trimmed);
+  if (hex) {
+    return hex[1].length === 3
+      ? hex[1]
+          .split("")
+          .map((char) => `${char}${char}`)
+          .join("")
+      : hex[1];
+  }
+  const rgb = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(trimmed);
+  if (rgb) {
+    return [rgb[1], rgb[2], rgb[3]]
+      .map((part) => Math.max(0, Math.min(255, Number(part))).toString(16).padStart(2, "0"))
+      .join("");
+  }
+  const named: Record<string, string> = {
+    black: "000000",
+    white: "ffffff",
+    red: "ff0000",
+    blue: "0000ff",
+    green: "008000",
+    gray: "808080",
+    grey: "808080",
+  };
+  return named[trimmed];
+}
+
+function fontSizePt(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const match = /^([\d.]+)\s*(pt|px|mm|cm)?$/i.exec(value.trim());
+  if (!match) return undefined;
+  const numeric = Number(match[1]);
+  if (!Number.isFinite(numeric) || numeric <= 0) return undefined;
+  const unit = match[2]?.toLowerCase();
+  if (unit === "px") return Math.max(6, numeric * 0.75);
+  if (unit === "mm") return Math.max(6, (numeric * 96) / 25.4 * 0.75);
+  if (unit === "cm") return Math.max(6, ((numeric * 96) / 2.54) * 0.75);
+  return numeric;
+}
+
+function normalizeFont(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const cleaned = value.replace(/["']/g, "").split(",")[0]?.trim();
+  return cleaned || undefined;
+}
+
+function alignmentOf(node: HtmlNode): (typeof AlignmentType)[keyof typeof AlignmentType] | undefined {
+  const style = parseStyle(node.attrs.style);
+  const raw = (style["text-align"] ?? node.attrs.align ?? "").toLowerCase();
+  if (raw === "center") return AlignmentType.CENTER;
+  if (raw === "right" || raw === "end") return AlignmentType.RIGHT;
+  if (raw === "justify") return AlignmentType.JUSTIFIED;
+  if (raw === "left" || raw === "start") return AlignmentType.LEFT;
+  return undefined;
+}
+
+function isPageBreak(node: HtmlNode): boolean {
+  if (!node.tag) return false;
+  if (node.attrs["data-rte-page-break"] !== undefined) return true;
+  if (node.attrs["data-page-break"] !== undefined) return true;
+  return (node.attrs.class ?? "").split(/\s+/).includes("rte-page-break");
+}
+
+function isBlockTag(tag: string | null): boolean {
+  return Boolean(tag && BLOCK_TAGS.has(tag));
+}
+
+interface InlineState {
+  bold?: boolean;
+  italics?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  color?: string;
+  size?: number;
+  font?: string;
+}
+
+function collectInline(
+  node: HtmlNode,
+  page: PageConfig,
+  state: InlineState,
+  output: TextRun[],
+): void {
+  if (node.tag === null) {
+    const text = node.text ?? "";
+    if (!text) return;
+    output.push(
+      new TextRun({
+        text,
+        bold: state.bold,
+        italics: state.italics,
+        underline: state.underline ? { type: UnderlineType.SINGLE } : undefined,
+        strike: state.strike,
+        color: state.color,
+        font: state.font ?? page.fontFamily,
+        size: Math.round((state.size ?? page.fontSize) * 2),
+      }),
+    );
+    return;
+  }
+  if (node.tag === "br") {
+    output.push(new TextRun({ text: "", break: 1 }));
+    return;
+  }
+  if (node.tag === "img") {
+    const alt = node.attrs.alt?.trim();
+    if (alt) collectInline({ tag: null, attrs: {}, children: [], text: alt }, page, state, output);
+    return;
+  }
+  if (VOID_TAGS.has(node.tag)) return;
+  if (node.tag === "script" || node.tag === "style") return;
+
+  let next: InlineState = state;
+  const styles = parseStyle(node.attrs.style);
+  const patch: InlineState = {};
+  if (node.tag === "strong" || node.tag === "b") patch.bold = true;
+  if (node.tag === "em" || node.tag === "i") patch.italics = true;
+  if (node.tag === "u") patch.underline = true;
+  if (node.tag === "s" || node.tag === "strike" || node.tag === "del") patch.strike = true;
+  if (node.tag === "code" || node.tag === "kbd" || node.tag === "samp") {
+    patch.font = "Consolas";
+    patch.size = (state.size ?? page.fontSize) - 0.5;
+  }
+  if (node.tag === "mark") {
+    patch.bold = state.bold;
+  }
+  if (node.tag === "a") {
+    patch.underline = true;
+    patch.color = patch.color ?? "0563C1";
+  }
+  const styleColor = normalizeColor(styles.color);
+  if (styleColor) patch.color = styleColor;
+  const styleSize = fontSizePt(styles["font-size"]);
+  if (styleSize) patch.size = styleSize;
+  const styleFont = normalizeFont(styles["font-family"]);
+  if (styleFont) patch.font = styleFont;
+  if (styles["font-weight"]) {
+    const weight = styles["font-weight"].toLowerCase();
+    patch.bold = weight === "bold" || Number(weight) >= 600;
+  }
+  if (styles["font-style"]?.toLowerCase() === "italic") patch.italics = true;
+  const decoration = styles["text-decoration"]?.toLowerCase() ?? "";
+  if (decoration.includes("underline")) patch.underline = true;
+  if (decoration.includes("line-through")) patch.strike = true;
+  if (Object.keys(patch).length > 0) next = { ...state, ...patch };
+  for (const child of node.children) collectInline(child, page, next, output);
+}
+
+function inlineRuns(nodes: HtmlNode[], page: PageConfig): TextRun[] {
+  const runs: TextRun[] = [];
+  for (const node of nodes) collectInline(node, page, {}, runs);
+  return runs;
+}
+
+function hasInlineContent(nodes: HtmlNode[]): boolean {
+  return nodes.some((node) => {
+    if (node.tag === null) return Boolean(node.text?.trim());
+    if (node.tag === "br" || node.tag === "img") return true;
+    if (INLINE_TAGS.has(node.tag)) return hasInlineContent(node.children);
+    return false;
+  });
+}
+
+function baseParagraph(
+  page: PageConfig,
+  options: {
+    children?: TextRun[];
+    alignment?: (typeof AlignmentType)[keyof typeof AlignmentType];
+    heading?: (typeof HeadingLevel)[keyof typeof HeadingLevel];
+    indentLeft?: number;
+    hanging?: number;
+    spacingBefore?: number;
+    spacingAfter?: number;
+  } = {},
+): Paragraph {
+  return new Paragraph({
+    children: options.children ?? [],
+    heading: options.heading,
+    alignment: options.alignment,
+    indent: options.indentLeft
+      ? { left: options.indentLeft, hanging: options.hanging }
+      : options.hanging
+        ? { hanging: options.hanging }
+        : undefined,
+    spacing: {
+      before: options.spacingBefore,
+      after: options.spacingAfter ?? 80,
+      line: Math.round(page.lineHeight * 240),
+      lineRule: "auto",
+    },
+  });
+}
+
+function pageBreakParagraph(): Paragraph {
+  return new Paragraph({ children: [new PageBreak()] });
+}
+
+function convertList(
+  node: HtmlNode,
+  page: PageConfig,
+  indentLeft: number,
+  output: DocxBlock[],
+): void {
+  const ordered = node.tag === "ol";
+  const items = node.children.filter((child) => child.tag === "li");
+  let index = 0;
+  for (const item of items) {
+    index += 1;
+    const nested: HtmlNode[] = [];
+    const contentNodes: HtmlNode[] = [];
+    for (const child of item.children) {
+      if (child.tag === "ul" || child.tag === "ol") nested.push(child);
+      else contentNodes.push(child);
+    }
+    const paragraphChildren: HtmlNode[][] = [];
+    let current: HtmlNode[] = [];
+    for (const child of contentNodes) {
+      if (isBlockTag(child.tag) && child.tag !== "span") {
+        if (current.length > 0) {
+          paragraphChildren.push(current);
+          current = [];
+        }
+        paragraphChildren.push([child]);
+      } else {
+        current.push(child);
+      }
+    }
+    if (current.length > 0) paragraphChildren.push(current);
+    if (paragraphChildren.length === 0) paragraphChildren.push([]);
+
+    paragraphChildren.forEach((chunk, chunkIndex) => {
+      const runs: TextRun[] = [];
+      if (chunkIndex === 0) {
+        runs.push(
+          new TextRun({
+            text: ordered ? `${index}. ` : "• ",
+            font: page.fontFamily,
+            size: Math.round(page.fontSize * 2),
+          }),
+        );
+      }
+      for (const child of chunk) {
+        if (isBlockTag(child.tag)) {
+          const inner = inlineRuns(child.children, page);
+          if (inner.length > 0) runs.push(...inner);
+        } else {
+          collectInline(child, page, {}, runs);
+        }
+      }
+      output.push(
+        baseParagraph(page, {
+          children: runs,
+          alignment: alignmentOf(item),
+          indentLeft: indentLeft + (ordered ? 360 : 300),
+          hanging: ordered ? 360 : 300,
+        }),
+      );
+    });
+
+    for (const child of nested) {
+      convertList(child, page, indentLeft + 360, output);
+    }
+  }
+}
+
+function convertTable(node: HtmlNode, page: PageConfig): Table {
+  const rows: HtmlNode[] = [];
+  const collectRows = (current: HtmlNode) => {
+    for (const child of current.children) {
+      if (child.tag === "tr") rows.push(child);
+      else if (child.tag === "thead" || child.tag === "tbody" || child.tag === "tfoot") {
+        collectRows(child);
+      }
+    }
+  };
+  collectRows(node);
+  const headerRow = rows[0]?.children.some((cell) => cell.tag === "th") ?? false;
+  const docxRows = rows.map((row, rowIndex) => {
+    const isHeader = headerRow && rowIndex === 0;
+    const cells = row.children.filter((cell) => cell.tag === "th" || cell.tag === "td");
+    return new TableRow({
+      tableHeader: isHeader,
+      cantSplit: true,
+      children: cells.map((cell) => {
+        const children = convertBlocks(cell.children, page, 0);
+        if (children.length === 0) {
+          children.push(baseParagraph(page, { children: [] }));
+        }
+        return new TableCell({
+          children,
+          shading: isHeader || cell.tag === "th" ? { fill: "F2F2F2" } : undefined,
+        });
+      }),
+    });
+  });
+
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    layout: TableLayoutType.FIXED,
+    borders: {
+      top: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
+      bottom: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
+      left: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
+      right: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
+      insideHorizontal: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
+      insideVertical: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
+    },
+    rows: docxRows.length > 0 ? docxRows : [new TableRow({ children: [new TableCell({ children: [baseParagraph(page)] })] })],
+  });
+}
+
+function convertBlocks(nodes: HtmlNode[], page: PageConfig, indentLeft = 0): DocxBlock[] {
+  const output: DocxBlock[] = [];
+  let inlineBuffer: HtmlNode[] = [];
+
+  const flushInline = () => {
+    if (inlineBuffer.length === 0) return;
+    if (hasInlineContent(inlineBuffer)) {
+      output.push(baseParagraph(page, { children: inlineRuns(inlineBuffer, page), indentLeft }));
+    }
+    inlineBuffer = [];
+  };
+
+  for (const node of nodes) {
+    if (node.tag === null) {
+      inlineBuffer.push(node);
+      continue;
+    }
+    if (node.tag === "script" || node.tag === "style") continue;
+    if (isPageBreak(node)) {
+      flushInline();
+      output.push(pageBreakParagraph());
+      continue;
+    }
+    if (!isBlockTag(node.tag) || node.tag === "hr") {
+      if (node.tag === "hr") {
+        flushInline();
+        output.push(
+          new Paragraph({
+            border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: "AAAAAA" } },
+            spacing: { before: 80, after: 160 },
+          }),
+        );
+      } else {
+        inlineBuffer.push(node);
+      }
+      continue;
+    }
+
+    flushInline();
+    const heading = HEADING_LEVELS[node.tag];
+    if (node.tag === "p" || heading) {
+      const children = inlineRuns(node.children, page);
+      output.push(
+        baseParagraph(page, {
+          children,
+          heading,
+          alignment: alignmentOf(node),
+          indentLeft,
+          spacingBefore: heading ? 160 : undefined,
+          spacingAfter: heading ? 80 : 80,
+        }),
+      );
+      continue;
+    }
+    if (node.tag === "ul" || node.tag === "ol") {
+      convertList(node, page, indentLeft, output);
+      continue;
+    }
+    if (node.tag === "table") {
+      output.push(convertTable(node, page));
+      continue;
+    }
+    if (node.tag === "blockquote") {
+      const inner = convertBlocks(node.children, page, indentLeft + 360);
+      output.push(...inner);
+      continue;
+    }
+    if (node.tag === "pre") {
+      const plainText = (items: HtmlNode[]): string =>
+        items
+          .map((item) => (item.tag === null ? (item.text ?? "") : plainText(item.children)))
+          .join("");
+      const text = plainText(node.children);
+      const runs = text
+        ? [
+            new TextRun({
+              text,
+              font: "Consolas",
+              size: Math.round((page.fontSize - 0.5) * 2),
+            }),
+          ]
+        : [];
+      output.push(baseParagraph(page, { children: runs, indentLeft }));
+      continue;
+    }
+    if (node.tag === "li") {
+      const runs = inlineRuns(node.children, page);
+      output.push(baseParagraph(page, { children: runs, alignment: alignmentOf(node), indentLeft }));
+      continue;
+    }
+    // Generic containers (div, section, article, ...): recurse when they
+    // contain block children, otherwise treat as a paragraph of inline text.
+    if (node.children.some((child) => isBlockTag(child.tag))) {
+      output.push(...convertBlocks(node.children, page, indentLeft));
+    } else if (hasInlineContent(node.children)) {
+      const runs = inlineRuns(node.children, page);
+      output.push(baseParagraph(page, { children: runs, alignment: alignmentOf(node), indentLeft }));
+    }
+  }
+  flushInline();
+  return output;
+}
+
+/** Converts resolved rich text HTML into DOCX paragraphs/tables, including page breaks. */
+export function richTextHtmlToDocx(html: string, page: PageConfig): DocxBlock[] {
+  if (!html.trim()) return [];
+  const parsed = parseHtml(html);
+  const blocks = convertBlocks(parsed.children, page);
+  return blocks.length > 0 ? blocks : [baseParagraph(page, { children: [] })];
+}

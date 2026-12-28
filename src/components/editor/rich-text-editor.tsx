@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
@@ -14,7 +15,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { Placeholder } from "@tiptap/extensions";
 import { TextAlign } from "@tiptap/extension-text-align";
 import { Highlight } from "@tiptap/extension-highlight";
-import { TextStyle } from "@tiptap/extension-text-style";
+import { FontFamily, FontSize, TextStyle } from "@tiptap/extension-text-style";
 import { Color } from "@tiptap/extension-color";
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
 import { Image as TiptapImage } from "@tiptap/extension-image";
@@ -31,6 +32,7 @@ import {
   Bold,
   Boxes,
   CaseSensitive,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Code,
@@ -38,8 +40,14 @@ import {
   Database,
   Eraser,
   Eye,
+  FilePlus,
+  FilePlus2,
   FlipHorizontal2,
   FlipVertical2,
+  GitBranch,
+  Heading1,
+  Heading2,
+  Heading3,
   Highlighter,
   Image as ImageIcon,
   ImagePlus,
@@ -51,6 +59,7 @@ import {
   Minus,
   PanelLeft,
   PanelTop,
+  Pilcrow,
   Quote,
   Redo2,
   Repeat,
@@ -58,6 +67,7 @@ import {
   RotateCcw,
   RotateCw,
   Rows3,
+  Settings2,
   Split,
   Strikethrough,
   Table2,
@@ -66,6 +76,9 @@ import {
   Undo2,
   Unlink,
   Upload,
+  ZoomIn,
+  ZoomOut,
+  type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
@@ -89,7 +102,8 @@ import {
   type VariableStore,
 } from "./global-data";
 import type { EditorDataTable, TableFieldOption } from "./types";
-import { NodeSelection } from "@tiptap/pm/state";
+import { NodeSelection, TextSelection } from "@tiptap/pm/state";
+import { htmlToFlowEntries, paginateFlowEntries } from "@/components/document/flow-paginator";
 import {
   ActionMenu,
   InsertPalette,
@@ -113,6 +127,61 @@ import {
   type LoopFormat,
   type LoopMarker,
 } from "./loop-block";
+import { ConditionEditor } from "./condition-editor";
+import {
+  ConditionalBlock,
+  ConditionalBranch,
+  conditionalInsertContent,
+  deleteConditional,
+  findConditionalAtSelection,
+  readConditionalAttrs,
+  unwrapConditional,
+  updateConditionalAttrs,
+  type ConditionalAttrs,
+} from "./conditional-block";
+import { PageBreakNode } from "./page-break";
+import {
+  cloneHeaderFooterText,
+  DEFAULT_HEADER_FOOTER_INFO,
+  getHeaderFooterPart,
+  HeaderFooterLayer,
+  HeaderFooterPanel,
+  HeaderFooterSheetMarks,
+  normalizeHeaderFooter,
+  pageNumberForPage,
+  pageSetupForPage,
+  sectionIndexForPage,
+  sectionStartPage,
+  variantForPage,
+  type HeaderFooterEditTarget,
+  type HeaderFooterInfo,
+  type HeaderFooterLayerHandle,
+} from "./header-footer";
+import {
+  applyPaginationDecorations,
+  buildPageGeometries,
+  computePagination,
+  mmToPx,
+  PaginationDecorations,
+  type PageGeometry,
+  type PageLayoutPx,
+} from "./pagination";
+import {
+  DEFAULT_PAGE,
+  PAPER_LABELS,
+  type HeaderFooterAlign,
+  type HeaderFooterConfig,
+  type HeaderFooterSection,
+  type HeaderFooterSlot,
+  type HeaderFooterText,
+  type HeaderFooterTextFormat,
+  type HeaderFooterVariant,
+  type PageConfig,
+  type PageNumberConfig,
+  type PaperSize,
+  type SectionPageSetup,
+} from "@/lib/documents/types";
+import type { VariableOption } from "./types";
 
 interface RichTextEditorProps {
   value: string;
@@ -136,17 +205,53 @@ interface RichTextEditorProps {
   /** Named table connections saved with the component. */
   connections?: EditorConnection[];
   onConnectionsChange?: (connections: EditorConnection[]) => void;
+  /** Paper settings for the paginated page layout. */
+  page?: PageConfig;
+  onPageChange?: (page: PageConfig) => void;
+  /** Show the Layout tab (paper size, orientation, margins, page break). */
+  allowLayout?: boolean;
+  /** Document properties used by header/footer fields (author, file name, title). */
+  documentInfo?: Partial<HeaderFooterInfo>;
+}
+
+const BLOCK_FORMATS = ["p", "h1", "h2", "h3"] as const;
+type BlockFormat = (typeof BLOCK_FORMATS)[number];
+const BLOCK_FORMAT_LABELS: Record<BlockFormat, string> = {
+  p: "Paragraf",
+  h1: "Judul 1",
+  h2: "Judul 2",
+  h3: "Judul 3",
+};
+const BLOCK_FORMAT_ICONS: Record<BlockFormat, LucideIcon> = {
+  p: Pilcrow,
+  h1: Heading1,
+  h2: Heading2,
+  h3: Heading3,
+};
+function normalizeBlockFormat(value: unknown): BlockFormat {
+  return value === "h1" || value === "h2" || value === "h3" ? value : "p";
 }
 
 const HIGHLIGHT_COLOR = "#fef08a";
+const FONT_FAMILIES = ["Times New Roman", "Arial", "Georgia", "Calibri", "Cambria", "Verdana"];
+const FONT_SIZE_OPTIONS = ["8pt", "9pt", "10pt", "12pt", "14pt", "18pt", "24pt"];
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const GRID_ROWS = 8;
 const GRID_COLS = 8;
 const POPOVER_WIDTH = 256;
 const POPOVER_Z_INDEX = 9999;
 
-type ToolbarTab = "home" | "table" | "image" | "variable" | "loop" | "render";
-type ToolbarMenu = "table" | "image" | "component" | "data" | "loop";
+type ToolbarTab =
+  | "home"
+  | "table"
+  | "image"
+  | "variable"
+  | "loop"
+  | "condition"
+  | "layout"
+  | "headerFooter"
+  | "render";
+type ToolbarMenu = "table" | "image" | "component" | "data" | "loop" | "headerFooter";
 
 interface WrapSelection {
   from: number;
@@ -205,6 +310,10 @@ const COMPACT_CONTENT_CLASS = `${CONTENT_TYPOGRAPHY} min-h-[8rem] max-h-[50vh] o
 
 const PAPER_CONTENT_CLASS = `${CONTENT_TYPOGRAPHY} mx-auto h-auto w-full max-w-[210mm] border border-line bg-white px-[16mm] py-[14mm] font-doc text-[12pt] leading-[1.6] shadow-card`;
 
+const PAGE_EDITOR_CLASS = `${CONTENT_TYPOGRAPHY} rte-paginated-content outline-none`;
+
+const PAGE_GAP_PX = 36;
+
 function ToolButton({
   active,
   disabled,
@@ -240,6 +349,26 @@ function ToolButton({
 
 function ToolbarDivider() {
   return <span className="mx-0.5 h-5 w-px shrink-0 bg-line" aria-hidden="true" />;
+}
+
+function normalizeFontSize(value: unknown): string {
+  return String(value ?? "").trim();
+}
+
+function fontSizeToPtInput(value: string): string {
+  const match = value.match(/^(\d+(?:\.\d+)?)\s*(pt|px)?$/i);
+  if (!match) return "";
+  const numeric = Number(match[1]);
+  if (!Number.isFinite(numeric)) return "";
+  const pt = match[2]?.toLowerCase() === "px" ? Math.round(((numeric * 72) / 96) * 10) / 10 : numeric;
+  return String(pt);
+}
+
+function normalizeFontFamily(value: unknown): string {
+  return String(value ?? "")
+    .replace(/['"]/g, "")
+    .split(",")[0]
+    .trim();
 }
 
 function normalizeHexColor(value: unknown): string {
@@ -537,6 +666,10 @@ export function RichTextEditor({
   dataTables,
   connections,
   onConnectionsChange,
+  page,
+  onPageChange,
+  allowLayout = false,
+  documentInfo,
 }: RichTextEditorProps) {
   const [tab, setTab] = useState<ToolbarTab>("home");
   const [openMenu, setOpenMenu] = useState<ToolbarMenu | null>(null);
@@ -560,12 +693,35 @@ export function RichTextEditor({
   const [contextTableId, setContextTableId] = useState<string | null>(null);
   const [loopHoverPos, setLoopHoverPos] = useState<number | null>(null);
   const [activeLoop, setActiveLoop] = useState<LoopAttrs | null>(null);
+  const [activeCondition, setActiveCondition] = useState<ConditionalAttrs | null>(null);
+  const [localPage, setLocalPage] = useState<PageConfig>(() => ({
+    ...DEFAULT_PAGE,
+    margins: { ...DEFAULT_PAGE.margins },
+  }));
+  const [zoom, setZoom] = useState(100);
+  const [customFontSize, setCustomFontSize] = useState("");
+  const [fontSizeMenuOpen, setFontSizeMenuOpen] = useState(false);
+  const [linkInputOpen, setLinkInputOpen] = useState(false);
+  const [linkUrl, setLinkUrl] = useState("");
+  const [layoutSettingsOpen, setLayoutSettingsOpen] = useState(false);
+  const [hfEditing, setHfEditing] = useState<HeaderFooterEditTarget | null>(null);
+  const [hfSegment, setHfSegment] = useState<HeaderFooterAlign>("left");
+  const hfLayerRef = useRef<HeaderFooterLayerHandle>(null);
+  const [pageCount, setPageCount] = useState(1);
+  const [renderPages, setRenderPages] = useState<string[]>([]);
   const [loopPreviewHtml, setLoopPreviewHtml] = useState<string | null>(null);
   const [quickInsert, setQuickInsert] = useState<{ top: number; left: number } | null>(null);
   const [quickLoopMenu, setQuickLoopMenu] = useState<{ top: number; left: number } | null>(null);
   const quickShortcutRef = useRef<() => void>(() => {});
+  const pageBreakShortcutRef = useRef<() => void>(() => {});
+  const followRef = useRef<"page" | "selection" | null>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const scrollCursorIntoViewRef = useRef<(alignTop?: boolean) => void>(() => {});
   const [, setRenderNonce] = useState(0);
   const refreshLoopRef = useRef<(instance: Editor) => void>(() => {});
+  const refreshConditionRef = useRef<(instance: Editor) => void>(() => {});
+  const paginationSigRef = useRef("");
+  const paginationDocRef = useRef<unknown>(null);
   const [wrapSelection, setWrapSelection] = useState<WrapSelection | null>(null);
   const [wrapDialogOpen, setWrapDialogOpen] = useState(false);
   const loopAnchorRef = useRef<HTMLDivElement>(null);
@@ -581,6 +737,9 @@ export function RichTextEditor({
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const readyRef = useRef(false);
   const toolbarRef = useRef<HTMLDivElement>(null);
+  const fontSizeBoxRef = useRef<HTMLDivElement>(null);
+  const linkBoxRef = useRef<HTMLDivElement>(null);
+  const layoutSettingsRef = useRef<HTMLDivElement>(null);
   const tableAnchorRef = useRef<HTMLDivElement>(null);
   const imageAnchorRef = useRef<HTMLDivElement>(null);
   const componentAnchorRef = useRef<HTMLDivElement>(null);
@@ -611,6 +770,286 @@ export function RichTextEditor({
     });
   }
 
+  const pageConfig = page ?? localPage;
+  const paginatedMode = variant === "page" && (page !== undefined || allowLayout);
+  const headerFooter = normalizeHeaderFooter(pageConfig.headerFooter);
+  const hfInfo: HeaderFooterInfo = { ...DEFAULT_HEADER_FOOTER_INFO, ...documentInfo };
+  const updateHeaderFooter = (patch: Partial<HeaderFooterConfig>) => {
+    updatePageConfig({ headerFooter: { ...headerFooter, ...patch } });
+  };
+  const updateHfPart = (
+    slot: HeaderFooterSlot,
+    variant: HeaderFooterVariant,
+    patch: Partial<HeaderFooterText>,
+    sectionIndex = 0,
+  ) => {
+    if (sectionIndex > 0) {
+      const sections = headerFooter.sections ?? [];
+      const existing = sections[sectionIndex - 1];
+      if (!existing) return;
+      const current = getHeaderFooterPart(headerFooter, slot, variant, sectionIndex);
+      const merged: HeaderFooterText = { ...current, ...patch };
+      const nextSections = sections.map((item, index) => {
+        if (index !== sectionIndex - 1) return item;
+        if (slot === "header") {
+          if (variant === "first") return { ...item, firstHeader: merged };
+          if (variant === "even") return { ...item, evenHeader: merged };
+          return { ...item, header: merged };
+        }
+        if (variant === "first") return { ...item, firstFooter: merged };
+        if (variant === "even") return { ...item, evenFooter: merged };
+        return { ...item, footer: merged };
+      });
+      updateHeaderFooter({ sections: nextSections });
+      return;
+    }
+    const current = getHeaderFooterPart(headerFooter, slot, variant);
+    const merged: HeaderFooterText = { ...current, ...patch };
+    if (variant === "default") {
+      updateHeaderFooter(slot === "header" ? { header: merged } : { footer: merged });
+    } else if (variant === "first") {
+      updateHeaderFooter(
+        slot === "header" ? { firstHeader: merged } : { firstFooter: merged },
+      );
+    } else {
+      updateHeaderFooter(
+        slot === "header" ? { evenHeader: merged } : { evenFooter: merged },
+      );
+    }
+  };
+  const updateHfPageNumber = (patch: Partial<PageNumberConfig>) => {
+    const sectionIndex = hfEditing ? sectionIndexForPage(headerFooter, hfEditing.pageIndex) : 0;
+    if (sectionIndex <= 0) {
+      updateHeaderFooter({ pageNumber: { ...headerFooter.pageNumber, ...patch } });
+      return;
+    }
+    const sections = headerFooter.sections ?? [];
+    const nextSections = sections.map((item, index) =>
+      index === sectionIndex - 1
+        ? { ...item, pageNumber: { ...item.pageNumber, ...patch } }
+        : item,
+    );
+    updateHeaderFooter({ sections: nextSections });
+  };
+  const closeHfEdit = () => {
+    setHfEditing(null);
+    setTab("home");
+    setOpenMenu(null);
+    requestAnimationFrame(() => editor?.commands.focus());
+  };
+  const closeHfRef = useRef(closeHfEdit);
+  closeHfRef.current = closeHfEdit;
+  const startHfEdit = (
+    slot: HeaderFooterSlot,
+    variant: HeaderFooterVariant,
+    pageIndex = 0,
+  ) => {
+    if (readOnly) return;
+    setHfEditing({ slot, variant, pageIndex });
+    setTab("headerFooter");
+    setOpenMenu(null);
+    setContextMenu(null);
+  };
+  const hfAddImage = (src: string) => {
+    const slot: HeaderFooterSlot = hfEditing?.slot ?? "footer";
+    const variant: HeaderFooterVariant = hfEditing?.variant ?? "default";
+    const sectionIndex = hfEditing
+      ? sectionIndexForPage(headerFooter, hfEditing.pageIndex)
+      : 0;
+    const part = getHeaderFooterPart(headerFooter, slot, variant, sectionIndex);
+    updateHfPart(slot, variant, { images: [...(part.images ?? []), src] }, sectionIndex);
+    if (!hfEditing) startHfEdit(slot, variant, 0);
+  };
+  const hfRemoveImage = (
+    slot: HeaderFooterSlot,
+    variant: HeaderFooterVariant,
+    index: number,
+    sectionIndex = 0,
+  ) => {
+    const part = getHeaderFooterPart(headerFooter, slot, variant, sectionIndex);
+    updateHfPart(
+      slot,
+      variant,
+      { images: (part.images ?? []).filter((_, itemIndex) => itemIndex !== index) },
+      sectionIndex,
+    );
+  };
+  const hfRefocus = () => {
+    if (!hfEditing) return;
+    const segment = hfSegment;
+    requestAnimationFrame(() => hfLayerRef.current?.focusSegment(segment));
+  };
+  const updateHfFormat = (patch: Partial<HeaderFooterTextFormat>) => {
+    if (!hfEditing) return;
+    const sectionIndex = sectionIndexForPage(headerFooter, hfEditing.pageIndex);
+    const current = getHeaderFooterPart(headerFooter, hfEditing.slot, hfEditing.variant, sectionIndex);
+    const next: HeaderFooterTextFormat = { ...(current.format ?? {}), ...patch };
+    for (const key of Object.keys(next) as Array<keyof HeaderFooterTextFormat>) {
+      if (next[key] === undefined) delete next[key];
+    }
+    updateHfPart(
+      hfEditing.slot,
+      hfEditing.variant,
+      { format: Object.keys(next).length > 0 ? next : undefined },
+      sectionIndex,
+    );
+    hfRefocus();
+  };
+  const toggleHfFormatFlag = (key: "bold" | "italic" | "underline") => {
+    if (!hfEditing) return;
+    const sectionIndex = sectionIndexForPage(headerFooter, hfEditing.pageIndex);
+    const part = getHeaderFooterPart(headerFooter, hfEditing.slot, hfEditing.variant, sectionIndex);
+    updateHfFormat({ [key]: !part.format?.[key] });
+  };
+  const clearHfFormat = () => {
+    updateHfFormat({
+      bold: undefined,
+      italic: undefined,
+      underline: undefined,
+      fontFamily: undefined,
+      fontSize: undefined,
+      color: undefined,
+    });
+  };
+  const addSectionFromPage = (sourcePageIndex: number, keepTab: boolean) => {
+    const nextPageIndex = sourcePageIndex + 1;
+    if (nextPageIndex >= pageCount) return;
+    const nextStartPage = nextPageIndex + 1;
+    const existingSections = headerFooter.sections ?? [];
+    if (!existingSections.some((item) => item.startPage === nextStartPage)) {
+      const currentSection = sectionIndexForPage(headerFooter, sourcePageIndex);
+      const baseSection = currentSection > 0 ? existingSections[currentSection - 1] : undefined;
+      const baseHeader = baseSection?.header ?? headerFooter.header;
+      const baseFooter = baseSection?.footer ?? headerFooter.footer;
+      const setup = pageSetupForPage(pageConfig, headerFooter, sourcePageIndex);
+      const section: HeaderFooterSection = {
+        startPage: nextStartPage,
+        header: cloneHeaderFooterText(baseHeader),
+        footer: cloneHeaderFooterText(baseFooter),
+        ...(baseSection?.firstHeader
+          ? { firstHeader: cloneHeaderFooterText(baseSection.firstHeader) }
+          : {}),
+        ...(baseSection?.firstFooter
+          ? { firstFooter: cloneHeaderFooterText(baseSection.firstFooter) }
+          : {}),
+        ...(baseSection?.evenHeader
+          ? { evenHeader: cloneHeaderFooterText(baseSection.evenHeader) }
+          : {}),
+        ...(baseSection?.evenFooter
+          ? { evenFooter: cloneHeaderFooterText(baseSection.evenFooter) }
+          : {}),
+        pageNumber: {
+          margin: baseSection?.pageNumber.margin ?? headerFooter.pageNumber.margin,
+          format: baseSection?.pageNumber.format ?? headerFooter.pageNumber.format,
+          startAt: pageNumberForPage(headerFooter, nextPageIndex).number,
+        },
+        page: {
+          paper: setup.paper,
+          orientation: setup.orientation,
+          margins: { ...setup.margins },
+        },
+      };
+      const sections = [...existingSections, section].sort(
+        (first, second) => first.startPage - second.startPage,
+      );
+      updateHeaderFooter({ sections });
+    }
+    setHfEditing({
+      slot: hfEditing?.slot ?? "header",
+      variant: variantForPage(nextPageIndex, headerFooter),
+      pageIndex: nextPageIndex,
+    });
+    if (!keepTab) setTab("headerFooter");
+  };
+  const hfAddSection = () => {
+    if (!hfEditing) return;
+    addSectionFromPage(hfEditing.pageIndex, false);
+  };
+  const hfRemoveSection = (sectionIndex: number) => {
+    if (sectionIndex <= 0) return;
+    const sections = headerFooter.sections ?? [];
+    if (!sections[sectionIndex - 1]) return;
+    const nextSections = sections.filter((_, index) => index !== sectionIndex - 1);
+    updateHeaderFooter({ sections: nextSections });
+    if (hfEditing) {
+      const previousIndex = sectionIndex - 1;
+      const pageIndex = Math.max(0, sectionStartPage(headerFooter, previousIndex) - 1);
+      setHfEditing({
+        slot: hfEditing.slot,
+        variant: variantForPage(pageIndex, headerFooter),
+        pageIndex,
+      });
+    }
+  };
+  useEffect(() => {
+    if (!hfEditing) return;
+    const id = window.setTimeout(() => hfLayerRef.current?.focusSegment(hfSegment), 0);
+    return () => window.clearTimeout(id);
+    // Only refocus when the edit target changes, not on every segment change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hfEditing]);
+  useEffect(() => {
+    if (!hfEditing) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeHfRef.current();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [hfEditing]);
+  const updatePageConfig = (patch: Partial<PageConfig>) => {
+    const next: PageConfig = {
+      ...pageConfig,
+      ...patch,
+      margins: patch.margins ? { ...patch.margins } : { ...pageConfig.margins },
+    };
+    if (onPageChange) onPageChange(next);
+    else setLocalPage(next);
+  };
+
+  const pageSetupsFor = (count: number): SectionPageSetup[] =>
+    Array.from({ length: Math.max(1, count) }, (_, index) =>
+      pageSetupForPage(pageConfig, headerFooter, index),
+    );
+  const pageGeometries: PageGeometry[] = buildPageGeometries(
+    pageSetupsFor(pageCount),
+    PAGE_GAP_PX,
+  );
+  const baseGeometry = pageGeometries[0]!;
+  const pageWidthPx = baseGeometry.width;
+  const pageHeightPx = baseGeometry.height;
+  const zoomScale = zoom / 100;
+  const stageWidthPx = Math.max(...pageGeometries.map((item) => item.width));
+  const lastGeometry = pageGeometries[pageGeometries.length - 1]!;
+  const stageHeightPx = Math.max(baseGeometry.height, lastGeometry.top + lastGeometry.height);
+  const renderGeometries = buildPageGeometries(
+    pageSetupsFor(Math.max(pageCount, renderPages.length)),
+    PAGE_GAP_PX,
+  );
+  const renderWidthPx = Math.max(...renderGeometries.map((item) => item.width));
+  const renderLastGeometry = renderGeometries[renderGeometries.length - 1]!;
+  const renderStageHeightPx = Math.max(1, renderLastGeometry.top + renderLastGeometry.height);
+  const pageGeometryAt = (index: number) =>
+    pageGeometries[Math.min(index, Math.max(0, pageGeometries.length - 1))] ?? baseGeometry;
+  const renderGeometryAt = (index: number) =>
+    renderGeometries[Math.min(index, Math.max(0, renderGeometries.length - 1))] ?? baseGeometry;
+  const pageGeometryKey = pageGeometries
+    .map(
+      (item) =>
+        `${item.width.toFixed(1)}x${item.height.toFixed(1)}:${item.marginLeft.toFixed(1)},${item.marginRight.toFixed(1)},${item.marginTop.toFixed(1)},${item.marginBottom.toFixed(1)}`,
+    )
+    .join("|");
+  const pageLayout: PageLayoutPx = {
+    pageWidth: pageWidthPx,
+    pageHeight: pageHeightPx,
+    marginTop: baseGeometry.marginTop,
+    marginRight: baseGeometry.marginRight,
+    marginBottom: baseGeometry.marginBottom,
+    marginLeft: baseGeometry.marginLeft,
+    scale: zoomScale,
+    gap: PAGE_GAP_PX,
+    pages: pageGeometries,
+  };
+
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
@@ -626,6 +1065,8 @@ export function RichTextEditor({
         },
       }),
       TextStyle,
+      FontFamily,
+      FontSize,
       Color,
       Highlight.configure({ multicolor: true }),
       TextAlign.configure({ types: ["heading", "paragraph"] }),
@@ -646,6 +1087,10 @@ export function RichTextEditor({
         requestLeave: () => leaveVariableRef.current(),
       }),
       LoopBlock.configure({ getTables: () => dataTablesRef.current ?? [] }),
+      ConditionalBlock,
+      ConditionalBranch,
+      PageBreakNode,
+      PaginationDecorations,
       Placeholder.configure({ placeholder: placeholder ?? "Tulis konten..." }),
     ],
     content: value,
@@ -653,23 +1098,95 @@ export function RichTextEditor({
     immediatelyRender: false,
     editorProps: {
       attributes: {
-        class: variant === "page" ? PAPER_CONTENT_CLASS : COMPACT_CONTENT_CLASS,
+        class: paginatedMode
+          ? PAGE_EDITOR_CLASS
+          : variant === "page"
+            ? PAPER_CONTENT_CLASS
+            : COMPACT_CONTENT_CLASS,
         role: "textbox",
         "aria-multiline": "true",
         ...(ariaLabel ? { "aria-label": ariaLabel } : {}),
       },
-      handleKeyDown: (_view, event) => {
-        if (!(event.ctrlKey || event.metaKey) || event.altKey) return false;
-        if (event.code !== "Space" && event.key !== " ") return false;
+      handleKeyDown: (view, event) => {
+        if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+          if (event.code === "Space" || event.key === " ") {
+            event.preventDefault();
+            quickShortcutRef.current();
+            return true;
+          }
+          if (event.key === "Enter") {
+            event.preventDefault();
+            pageBreakShortcutRef.current();
+            return true;
+          }
+          return false;
+        }
+        if (event.altKey) return false;
+        if (event.key !== "Backspace" && event.key !== "Delete") return false;
+        const { state } = view;
+        const { selection } = state;
+        if (!selection.empty) return false;
+        const $from = selection.$from;
+        if ($from.depth !== 1 || !$from.parent.isTextblock) return false;
+        if (event.key === "Backspace") {
+          if ($from.parentOffset !== 0) return false;
+          const breakPos = $from.before(1) - 1;
+          if (breakPos < 0) return false;
+          const beforeNode = state.doc.nodeAt(breakPos);
+          if (!beforeNode || beforeNode.type.name !== "pageBreakNode") return false;
+          event.preventDefault();
+          const previous = state.doc.resolve(breakPos).nodeBefore;
+          const canGoPrevious = Boolean(previous?.isTextblock);
+          const isEmpty = $from.parent.content.size === 0;
+          let tr = state.tr;
+          if (canGoPrevious && isEmpty) {
+            tr = tr.delete(breakPos, breakPos + 1 + $from.parent.nodeSize);
+          } else {
+            tr = tr.delete(breakPos, breakPos + 1);
+          }
+          const target = canGoPrevious
+            ? Math.max(0, breakPos - 1)
+            : Math.min(tr.doc.content.size, breakPos + 1);
+          try {
+            tr = tr.setSelection(TextSelection.create(tr.doc, target)).scrollIntoView();
+          } catch {
+            // keep the default selection if the target cannot hold a cursor
+          }
+          followRef.current = "selection";
+          view.dispatch(tr);
+          return true;
+        }
+        if ($from.parentOffset !== $from.parent.content.size) return false;
+        const breakPos = $from.after(1);
+        const breakNode = state.doc.nodeAt(breakPos);
+        if (!breakNode || breakNode.type.name !== "pageBreakNode") return false;
         event.preventDefault();
-        quickShortcutRef.current();
+        let tr = state.tr.delete(breakPos, breakPos + 1);
+        const target = Math.min(tr.doc.content.size, breakPos + 1);
+        try {
+          tr = tr.setSelection(TextSelection.create(tr.doc, target)).scrollIntoView();
+        } catch {
+          // keep the default selection if the target cannot hold a cursor
+        }
+        followRef.current = "selection";
+        view.dispatch(tr);
         return true;
       },
     },
-    onCreate: ({ editor: current }) => refreshLoopRef.current(current),
-    onSelectionUpdate: ({ editor: current }) => refreshLoopRef.current(current),
+    onCreate: ({ editor: current }) => {
+      refreshLoopRef.current(current);
+      refreshConditionRef.current(current);
+    },
+    onSelectionUpdate: ({ editor: current }) => {
+      refreshLoopRef.current(current);
+      refreshConditionRef.current(current);
+      if (paginatedMode && current.isFocused) {
+        requestAnimationFrame(() => scrollCursorIntoViewRef.current(false));
+      }
+    },
     onUpdate: ({ editor: current }) => {
       refreshLoopRef.current(current);
+      refreshConditionRef.current(current);
       // Ignore the initial update Tiptap emits while mounting content,
       // so opening a record is not marked as changed.
       if (!readyRef.current) return;
@@ -678,7 +1195,7 @@ export function RichTextEditor({
     },
   });
 
-  const state = useEditorState({
+  const editorState = useEditorState({
     editor,
     selector: ({ editor: current }) => {
       if (!current) return null;
@@ -743,22 +1260,104 @@ export function RichTextEditor({
               ? "justify"
               : "left",
         color: normalizeHexColor(rawColor),
+        fontFamily: normalizeFontFamily(current.getAttributes("textStyle").fontFamily),
+        fontSize: normalizeFontSize(current.getAttributes("textStyle").fontSize),
         canUndo: current.can().undo(),
         canRedo: current.can().redo(),
+        selectionFrom: current.state.selection.from,
       };
     },
   });
 
+  // While a header/footer text is edited, the Home toolbar formats that part
+  // instead of the main document.
+  const hfActivePart = hfEditing
+    ? getHeaderFooterPart(
+        headerFooter,
+        hfEditing.slot,
+        hfEditing.variant,
+        sectionIndexForPage(headerFooter, hfEditing.pageIndex),
+      )
+    : null;
+  const state =
+    hfActivePart && editorState
+      ? {
+          ...editorState,
+          bold: Boolean(hfActivePart.format?.bold),
+          italic: Boolean(hfActivePart.format?.italic),
+          underline: Boolean(hfActivePart.format?.underline),
+          strike: false,
+          code: false,
+          codeBlock: false,
+          blockquote: false,
+          bulletList: false,
+          orderedList: false,
+          link: false,
+          highlight: false,
+          inTable: false,
+          inImage: false,
+          block: "p",
+          align:
+            hfSegment === "center"
+              ? ("center" as const)
+              : hfSegment === "right"
+                ? ("right" as const)
+                : ("left" as const),
+          color: hfActivePart.format?.color ?? "#000000",
+          fontFamily: hfActivePart.format?.fontFamily ?? "",
+          fontSize: hfActivePart.format?.fontSize
+            ? `${hfActivePart.format.fontSize}pt`
+            : "",
+          canUndo: false,
+          canRedo: false,
+        }
+      : editorState;
+  const blockFormat = normalizeBlockFormat(state?.block);
+  const nextBlockFormat =
+    BLOCK_FORMATS[(BLOCK_FORMATS.indexOf(blockFormat) + 1) % BLOCK_FORMATS.length];
+  const BlockFormatIcon = BLOCK_FORMAT_ICONS[blockFormat];
+
+  useEffect(() => {
+    setCustomFontSize(fontSizeToPtInput(state?.fontSize ?? ""));
+  }, [state?.fontSize]);
+
   const inTable = Boolean(state?.inTable);
   const inImage = Boolean(state?.inImage);
   const showLoopTab = activeLoop !== null || loopHoverPos !== null;
-  const activeTab: ToolbarTab = tab === "loop" && !activeLoop ? "home" : tab;
+  const showConditionTab = activeCondition !== null;
+  const activeTab: ToolbarTab =
+    tab === "loop" && !activeLoop
+      ? "home"
+      : tab === "condition" && !activeCondition
+        ? "home"
+        : tab === "headerFooter" && (!hfEditing || !allowLayout)
+          ? "home"
+          : tab;
+  const readStyleRef = () => {
+    if (!editor) return "";
+    try {
+      return editor.view.dom.querySelector("h1,h2,h3")?.textContent?.trim() ?? "";
+    } catch {
+      return "";
+    }
+  };
+  const hfRenderInfo = { totalPages: pageCount, info: hfInfo, styleRef: readStyleRef() };
   refreshLoopRef.current = (instance) => {
     const found = findLoopAtSelection(instance);
     const next = found
       ? readLoopAttrs(found.node.attrs as Record<string, unknown>)
       : null;
     setActiveLoop((current) => {
+      const same =
+        current === next ||
+        (current !== null && next !== null && JSON.stringify(current) === JSON.stringify(next));
+      return same ? current : next;
+    });
+  };
+  refreshConditionRef.current = (instance) => {
+    const found = findConditionalAtSelection(instance);
+    const next = found ? found.attrs : null;
+    setActiveCondition((current) => {
       const same =
         current === next ||
         (current !== null && next !== null && JSON.stringify(current) === JSON.stringify(next));
@@ -775,6 +1374,205 @@ export function RichTextEditor({
     } catch {
       // ignore selection failures
     }
+  };
+
+  const insertPageBreak = () => {
+    if (!editor || !editor.isEditable) return;
+    const from = editor.state.selection.from;
+    followRef.current = "page";
+    editor.chain().focus().insertContent({ type: "pageBreakNode" }).run();
+    const { state } = editor;
+    let breakPos = -1;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    state.doc.descendants((node, pos) => {
+      if (node.type.name !== "pageBreakNode") return true;
+      const distance = Math.abs(pos - from);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        breakPos = pos;
+      }
+      return true;
+    });
+    if (breakPos < 0) return;
+    const after = breakPos + 1;
+    const nextNode = state.doc.nodeAt(after);
+    let tr = state.tr;
+    if (!nextNode || !nextNode.isTextblock) {
+      tr = tr.insert(after, state.schema.nodes.paragraph.create());
+    }
+    let cursor = after + 1;
+    try {
+      tr = tr
+        .setSelection(TextSelection.create(tr.doc, cursor))
+        .scrollIntoView();
+      editor.view.dispatch(tr);
+    } catch {
+      // ignore selection failures; the break is already inserted
+    }
+  };
+  pageBreakShortcutRef.current = insertPageBreak;
+
+  scrollCursorIntoViewRef.current = (alignTop = false) => {
+    if (!editor || !paginatedMode) return;
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    let rect: { top: number; bottom: number } | null = null;
+    const selection = window.getSelection();
+    if (
+      selection &&
+      selection.rangeCount > 0 &&
+      editor.view.dom.contains(selection.anchorNode)
+    ) {
+      const rangeRect = selection.getRangeAt(0).getBoundingClientRect();
+      if (rangeRect.bottom > 0 || rangeRect.top > 0) {
+        rect = { top: rangeRect.top, bottom: rangeRect.bottom };
+      }
+    }
+    if (!rect) {
+      try {
+        const coords = editor.view.coordsAtPos(editor.state.selection.from);
+        rect = { top: coords.top, bottom: coords.bottom };
+      } catch {
+        return;
+      }
+    }
+    const viewportRect = viewport.getBoundingClientRect();
+    const padding = 24;
+    const below = rect.bottom > viewportRect.bottom - padding;
+    const above = rect.top < viewportRect.top + padding;
+    if (alignTop && below) {
+      viewport.scrollTop += rect.top - (viewportRect.top + 56);
+    } else if (below) {
+      viewport.scrollTop += rect.bottom - (viewportRect.bottom - padding);
+    } else if (above) {
+      viewport.scrollTop += rect.top - (viewportRect.top + padding);
+    }
+  };
+
+  const insertConditional = () => {
+    if (!editor) return;
+    editor.chain().focus().insertContent(conditionalInsertContent()).run();
+    const from = editor.state.selection.from;
+    let bestPos: number | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "conditionalBlock") {
+        const dist = Math.abs(pos - from);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestPos = pos;
+        }
+      }
+      return true;
+    });
+    if (bestPos !== null) {
+      const position = bestPos;
+      editor.view.dispatch(
+        editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, position)),
+      );
+      const node = editor.state.doc.nodeAt(position);
+      if (node) {
+        setActiveCondition(readConditionalAttrs(node.attrs as Record<string, unknown>));
+      }
+      setTab("condition");
+    }
+  };
+
+  const cursorPageIndex = () => {
+    if (!editor) return 0;
+    try {
+      const coords = editor.view.coordsAtPos(editor.state.selection.from);
+      const stage = viewportRef.current?.querySelector<HTMLElement>(".rte-page-stage");
+      if (!stage) return 0;
+      const rect = stage.getBoundingClientRect();
+      const y = (coords.top - rect.top) / zoomScale;
+      let index = 0;
+      pageGeometries.forEach((item, itemIndex) => {
+        if (y >= item.top) index = itemIndex;
+      });
+      return Math.min(index, Math.max(0, pageCount - 1));
+    } catch {
+      return 0;
+    }
+  };
+  // Layout controls edit the section of the current header/footer target, or
+  // the section under the cursor when no header/footer is being edited.
+  const layoutTargetInfo = (() => {
+    const pageIndex = hfEditing?.pageIndex ?? cursorPageIndex();
+    return {
+      pageIndex,
+      sectionIndex: sectionIndexForPage(headerFooter, pageIndex),
+      setup: pageSetupForPage(pageConfig, headerFooter, pageIndex),
+    };
+  })();
+  const canAddFreshSection = layoutTargetInfo.pageIndex + 1 < pageCount;
+  const addFreshSection = () => {
+    addSectionFromPage(layoutTargetInfo.pageIndex, true);
+  };
+  const updateLayoutSetup = (patch: Partial<SectionPageSetup>) => {
+    const { sectionIndex, setup } = layoutTargetInfo;
+    if (sectionIndex <= 0) {
+      updatePageConfig({
+        ...(patch.paper ? { paper: patch.paper } : {}),
+        ...(patch.orientation ? { orientation: patch.orientation } : {}),
+        ...(patch.margins ? { margins: { ...patch.margins } } : {}),
+      });
+      return;
+    }
+    const sections = headerFooter.sections ?? [];
+    const nextSetup: SectionPageSetup = {
+      paper: patch.paper ?? setup.paper,
+      orientation: patch.orientation ?? setup.orientation,
+      margins: patch.margins ? { ...patch.margins } : { ...setup.margins },
+    };
+    const nextSections = sections.map((item, index) =>
+      index === sectionIndex - 1 ? { ...item, page: nextSetup } : item,
+    );
+    updateHeaderFooter({ sections: nextSections });
+  };
+  const setPageMargin = (key: keyof PageConfig["margins"], raw: string) => {
+    const value = Number(raw);
+    if (!Number.isFinite(value)) return;
+    const mm = Math.round(Math.max(5, Math.min(60, value * 10)) * 10) / 10;
+    updateLayoutSetup({
+      margins: { ...layoutTargetInfo.setup.margins, [key]: mm },
+    });
+  };
+  const applyFontSize = (size: string) => {
+    if (hfEditing) {
+      const value = Number(fontSizeToPtInput(size));
+      updateHfFormat({ fontSize: Number.isFinite(value) && value > 0 ? value : undefined });
+      return;
+    }
+    editor?.chain().focus().setFontSize(size).run();
+  };
+  const commitCustomFontSize = () => {
+    const raw = customFontSize.trim();
+    const value = Number(raw);
+    if (hfEditing) {
+      if (raw && Number.isFinite(value) && value >= 6 && value <= 72) {
+        updateHfFormat({ fontSize: value });
+      } else if (!raw) {
+        updateHfFormat({ fontSize: undefined });
+      } else {
+        setCustomFontSize(fontSizeToPtInput(state?.fontSize ?? ""));
+      }
+      return;
+    }
+    if (raw && Number.isFinite(value) && value >= 6 && value <= 72) {
+      editor?.chain().focus().setFontSize(`${value}pt`).run();
+    } else {
+      setCustomFontSize(fontSizeToPtInput(state?.fontSize ?? ""));
+    }
+  };
+  const chooseAlign = (align: "left" | "center" | "right" | "justify") => {
+    if (hfEditing) {
+      if (align === "justify") return;
+      setHfSegment(align);
+      hfLayerRef.current?.focusSegment(align);
+      return;
+    }
+    setAlign(align);
   };
 
   const loopPosAtTarget = (target: HTMLElement | null): number | null => {
@@ -1026,11 +1824,85 @@ export function RichTextEditor({
     editor.commands.setContent(value, { emitUpdate: false });
   }, [editor, value]);
 
+  // Automatic pagination: measures top-level blocks and adds non-editable gap
+  // widgets so overflowing content continues on the next paper sheet.
+  useEffect(() => {
+    if (!editor || !paginatedMode || activeTab === "render") return;
+    let frame = 0;
+    let settle = 0;
+    const run = () => {
+      if (editor.isDestroyed) return;
+      const dom = editor.view.dom as HTMLElement;
+      if (!dom.isConnected || dom.offsetParent === null) return;
+      const result = computePagination(editor, pageLayout);
+      const docChanged = editor.state.doc !== paginationDocRef.current;
+      const changed = result.signature !== paginationSigRef.current || docChanged;
+      if (changed) {
+        paginationSigRef.current = result.signature;
+        paginationDocRef.current = editor.state.doc;
+        applyPaginationDecorations(editor, result.decorations);
+      }
+      setPageCount((current) => (current === result.pageCount ? current : result.pageCount));
+      // The gaps move content, so measure again until the layout settles.
+      if (changed && settle < 8) {
+        settle += 1;
+        frame = requestAnimationFrame(run);
+        return;
+      }
+      const follow = followRef.current;
+      if (follow) {
+        followRef.current = null;
+        frame = requestAnimationFrame(() =>
+          scrollCursorIntoViewRef.current(follow === "page"),
+        );
+      }
+    };
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      settle = 0;
+      frame = requestAnimationFrame(run);
+    };
+    const onEditorUpdate = () => {
+      if (!followRef.current) followRef.current = "selection";
+      schedule();
+    };
+    frame = requestAnimationFrame(run);
+    editor.on("update", onEditorUpdate);
+    window.addEventListener("resize", schedule);
+    const observer = new ResizeObserver(schedule);
+    observer.observe(editor.view.dom);
+    if (document.fonts?.ready) {
+      document.fonts.ready.then(schedule).catch(() => {});
+    }
+    return () => {
+      cancelAnimationFrame(frame);
+      editor.off("update", onEditorUpdate);
+      window.removeEventListener("resize", schedule);
+      observer.disconnect();
+      paginationSigRef.current = "";
+      paginationDocRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    editor,
+    paginatedMode,
+    activeTab,
+    pageLayout.pageWidth,
+    pageLayout.pageHeight,
+    pageLayout.marginTop,
+    pageLayout.marginRight,
+    pageLayout.marginBottom,
+    pageLayout.marginLeft,
+    pageLayout.scale,
+    pageGeometryKey,
+  ]);
+
   // Hide a contextual tab when the selection no longer matches it.
   useEffect(() => {
     if (tab === "table" && !inTable) setTab("home");
     else if (tab === "image" && !inImage) setTab("home");
-  }, [inTable, inImage, tab]);
+    else if (tab === "condition" && !activeCondition) setTab("home");
+  }, [activeCondition, inTable, inImage, tab]);
 
   // Refresh the connection list shown in the drawer when the document or
   // saved connections change.
@@ -1056,21 +1928,32 @@ export function RichTextEditor({
 
   // Close tool popovers on outside click, Escape, scroll or resize.
   useDismissOnOutside(Boolean(openMenu), () => setOpenMenu(null), [toolbarRef, popoverRef]);
+  useDismissOnOutside(Boolean(fontSizeMenuOpen), () => setFontSizeMenuOpen(false), [fontSizeBoxRef]);
+  useDismissOnOutside(linkInputOpen, () => setLinkInputOpen(false), [linkBoxRef]);
+  useDismissOnOutside(Boolean(layoutSettingsOpen), () => setLayoutSettingsOpen(false), [layoutSettingsRef]);
 
   // Close the right-click menu on outside click, Escape, scroll or resize.
   useDismissOnOutside(Boolean(contextMenu), () => setContextMenu(null), [contextMenuRef]);
 
-  const setLink = () => {
+  const applyLink = () => {
     if (!editor) return;
-    const previous = (editor.getAttributes("link").href as string | undefined) ?? "";
-    const input = window.prompt("Masukkan URL tautan:", previous || "https://");
-    if (input === null) return;
-    const url = input.trim();
+    const url = linkUrl.trim();
     if (!url) {
       editor.chain().focus().extendMarkRange("link").unsetLink().run();
+    } else {
+      editor.chain().focus().extendMarkRange("link").setLink({ href: url }).run();
+    }
+    setLinkInputOpen(false);
+  };
+
+  const toggleLinkInput = () => {
+    if (!editor) return;
+    if (linkInputOpen) {
+      setLinkInputOpen(false);
       return;
     }
-    editor.chain().focus().extendMarkRange("link").setLink({ href: url }).run();
+    setLinkUrl((editor.getAttributes("link").href as string | undefined) ?? "");
+    setLinkInputOpen(true);
   };
 
   const setHeading = (block: string) => {
@@ -1411,6 +2294,20 @@ export function RichTextEditor({
     ? clampRow(rows[activeConnection.id] ?? 0, activeRowCount)
     : 0;
 
+  const conditionVariables: VariableOption[] = [];
+  for (const table of dataTables ?? []) {
+    for (const field of table.fields) {
+      conditionVariables.push({ path: field.name, label: field.label, group: table.name });
+      for (const column of field.relation?.columns ?? []) {
+        conditionVariables.push({
+          path: `${field.name}.${column.name}`,
+          label: `${field.label} · ${column.label}`,
+          group: table.name,
+        });
+      }
+    }
+  }
+
   const buildCleanPreview = (): string => {
     if (!editor) return "";
     const html = editor.getHTML();
@@ -1439,6 +2336,44 @@ export function RichTextEditor({
     );
   };
   const renderPreviewHtml = activeTab === "render" ? buildCleanPreview() : "";
+
+  // Paginate the clean render preview so long components, data and loops flow
+  // to the next sheet instead of crossing the margin or paper edge.
+  useEffect(() => {
+    if (activeTab !== "render" || !paginatedMode) return;
+    const contentWidth = Math.max(
+      1,
+      pageWidthPx - baseGeometry.marginLeft - baseGeometry.marginRight,
+    );
+    const usableHeightForPage = (index: number) => {
+      const frame = pageGeometryAt(index);
+      return Math.max(20, frame.height - frame.marginTop - frame.marginBottom);
+    };
+    const entries = htmlToFlowEntries(renderPreviewHtml);
+    const result = paginateFlowEntries(entries, {
+      usableHeight: usableHeightForPage(0),
+      usableHeightForPage,
+      contentWidth,
+      fontFamily: `'${pageConfig.fontFamily}', serif`,
+      fontSize: `${pageConfig.fontSize}pt`,
+      lineHeight: String(pageConfig.lineHeight),
+      color: "#111111",
+      fontWeight: "400",
+      letterSpacing: "normal",
+      wordSpacing: "normal",
+    });
+    setRenderPages(result.pages.map((page) => page.join("")));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    activeTab,
+    paginatedMode,
+    renderPreviewHtml,
+    pageWidthPx,
+    pageGeometryKey,
+    pageConfig.fontFamily,
+    pageConfig.fontSize,
+    pageConfig.lineHeight,
+  ]);
 
   const quickItems: PaletteItem[] = [];
   for (const table of dataTables ?? []) {
@@ -1659,6 +2594,78 @@ export function RichTextEditor({
                 Loop
               </button>
             ) : null}
+            {showConditionTab ? (
+              <button
+                type="button"
+                role="tab"
+                id="rte-tab-condition"
+                aria-selected={activeTab === "condition"}
+                aria-controls="rte-panel-condition"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  setTab("condition");
+                  setOpenMenu(null);
+                }}
+                className={cn(
+                  "flex shrink-0 items-center gap-1 rounded-t-[5px] px-3 py-1.5 text-[12px] font-medium transition-colors",
+                  activeTab === "condition"
+                    ? "border border-b-0 border-line bg-canvas text-brand"
+                    : "text-muted hover:text-ink",
+                )}
+              >
+                <GitBranch className="h-3 w-3" />
+                Kondisi
+              </button>
+            ) : null}
+            {allowLayout ? (
+              <button
+                type="button"
+                role="tab"
+                id="rte-tab-layout"
+                aria-selected={activeTab === "layout"}
+                aria-controls="rte-panel-layout"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  setTab("layout");
+                  setOpenMenu(null);
+                }}
+                className={cn(
+                  "flex shrink-0 items-center gap-1 rounded-t-[5px] px-3 py-1.5 text-[12px] font-medium transition-colors",
+                  activeTab === "layout"
+                    ? "border border-b-0 border-line bg-canvas text-brand"
+                    : "text-muted hover:text-ink",
+                )}
+              >
+                <Settings2 className="h-3 w-3" />
+                Layout
+              </button>
+            ) : null}
+            {allowLayout && hfEditing ? (
+              <button
+                type="button"
+                role="tab"
+                id="rte-tab-headerfooter"
+                aria-selected={activeTab === "headerFooter"}
+                aria-controls="rte-panel-headerfooter"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  setTab("headerFooter");
+                  setOpenMenu(null);
+                }}
+                className={cn(
+                  "flex shrink-0 items-center gap-1 rounded-t-[5px] px-3 py-1.5 text-[12px] font-medium transition-colors",
+                  activeTab === "headerFooter"
+                    ? "border border-b-0 border-line bg-canvas text-brand"
+                    : "text-muted hover:text-ink",
+                )}
+              >
+                <PanelTop className="h-3 w-3" />
+                Header &amp; Footer
+                <span className="rounded-[3px] bg-brand/10 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-brand">
+                  Design
+                </span>
+              </button>
+            ) : null}
             <button
               type="button"
               role="tab"
@@ -1690,50 +2697,179 @@ export function RichTextEditor({
               aria-labelledby="rte-tab-home"
               className="relative flex flex-wrap items-center gap-1 border-b border-line bg-canvas p-2"
             >
-              <select
-                aria-label="Format blok"
-                title="Format blok"
-                value={state?.block ?? "p"}
-                disabled={!editor}
-                onChange={(event) => setHeading(event.target.value)}
-                className="h-7 rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40"
+              <div
+                role="group"
+                aria-label="Format teks"
+                className="flex w-full flex-wrap items-center gap-1.5 border-b border-line pb-1.5"
               >
-                <option value="p">Paragraf</option>
-                <option value="h1">Judul 1</option>
-                <option value="h2">Judul 2</option>
-                <option value="h3">Judul 3</option>
-              </select>
-
-              <ToolbarDivider />
+                <ToolButton
+                  title={`Format blok: ${BLOCK_FORMAT_LABELS[blockFormat]} (klik untuk ${BLOCK_FORMAT_LABELS[nextBlockFormat]})`}
+                  active={blockFormat !== "p"}
+                  disabled={!editor || Boolean(hfEditing)}
+                  onClick={() => setHeading(nextBlockFormat)}
+                >
+                  <BlockFormatIcon className="h-3.5 w-3.5" />
+                </ToolButton>
+                <select
+                  aria-label="Jenis font"
+                  title="Jenis font"
+                  value={state?.fontFamily ?? ""}
+                  disabled={!editor && !hfEditing}
+                  onChange={(event) => {
+                    const font = event.target.value;
+                    if (hfEditing) {
+                      updateHfFormat({ fontFamily: font || undefined });
+                      return;
+                    }
+                    if (font) editor?.chain().focus().setFontFamily(font).run();
+                    else editor?.chain().focus().unsetFontFamily().run();
+                  }}
+                  className="h-7 w-[9rem] rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40"
+                >
+                  <option value="">Font default</option>
+                  {state?.fontFamily && !FONT_FAMILIES.includes(state.fontFamily) ? (
+                    <option value={state.fontFamily}>{state.fontFamily}</option>
+                  ) : null}
+                  {FONT_FAMILIES.map((font) => (
+                    <option key={font} value={font} style={{ fontFamily: font }}>
+                      {font}
+                    </option>
+                  ))}
+                </select>
+                <div
+                  ref={fontSizeBoxRef}
+                  title="Ukuran font"
+                  className="relative flex h-7 w-[5rem] items-stretch overflow-visible rounded-[4px] border border-line bg-canvas focus-within:border-brand"
+                >
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    aria-label="Ukuran font"
+                    title="Ukuran font (6-72 pt). Ketik ukuran custom atau pilih dari daftar."
+                    placeholder="Ukuran"
+                    value={customFontSize}
+                    disabled={!editor}
+                    onChange={(event) => setCustomFontSize(event.target.value)}
+                    onBlur={(event) => {
+                      if (fontSizeBoxRef.current?.contains(event.relatedTarget as Node | null)) return;
+                      commitCustomFontSize();
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "ArrowDown") {
+                        event.preventDefault();
+                        setFontSizeMenuOpen(true);
+                        return;
+                      }
+                      if (event.key === "Escape") {
+                        setFontSizeMenuOpen(false);
+                        return;
+                      }
+                      if (event.key !== "Enter") return;
+                      event.preventDefault();
+                      setFontSizeMenuOpen(false);
+                      commitCustomFontSize();
+                    }}
+                    className="h-full min-w-0 flex-1 rounded-l-[3px] bg-transparent pl-1.5 pr-0.5 text-[11px] text-ink outline-none disabled:opacity-40"
+                  />
+                  <span className="pointer-events-none self-center pr-0.5 text-[9px] text-muted">pt</span>
+                  <button
+                    type="button"
+                    aria-label="Pilih ukuran font"
+                    title="Pilih ukuran font"
+                    aria-expanded={fontSizeMenuOpen}
+                    aria-haspopup="listbox"
+                    disabled={!editor}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setFontSizeMenuOpen((open) => !open)}
+                    className="flex w-5 shrink-0 items-center justify-center rounded-r-[3px] text-muted hover:bg-warm hover:text-ink disabled:opacity-40"
+                  >
+                    <ChevronDown className="h-3 w-3" />
+                  </button>
+                  {fontSizeMenuOpen ? (
+                    <div
+                      role="listbox"
+                      aria-label="Daftar ukuran font"
+                      onMouseDown={(event) => event.preventDefault()}
+                      className="absolute left-0 top-full z-50 mt-1 max-h-64 w-full overflow-y-auto rounded-[4px] border border-line bg-canvas p-1 shadow-[var(--shadow-float)]"
+                    >
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={!state?.fontSize}
+                        onClick={() => {
+                          applyFontSize("");
+                          setFontSizeMenuOpen(false);
+                        }}
+                        className={cn(
+                          "block w-full rounded-[3px] px-1.5 py-1 text-left text-[11px] hover:bg-warm",
+                          !state?.fontSize ? "bg-warm font-medium text-ink" : "text-ink",
+                        )}
+                      >
+                        Default
+                      </button>
+                      {FONT_SIZE_OPTIONS.map((size) => (
+                        <button
+                          key={size}
+                          type="button"
+                          role="option"
+                          aria-selected={state?.fontSize === size}
+                          onClick={() => {
+                            applyFontSize(size);
+                            setFontSizeMenuOpen(false);
+                          }}
+                          className={cn(
+                            "block w-full rounded-[3px] px-1.5 py-1 text-left text-[11px] hover:bg-warm",
+                            state?.fontSize === size ? "bg-warm font-medium text-ink" : "text-ink",
+                          )}
+                        >
+                          {size.replace("pt", "")}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
 
               <ToolButton
                 title="Tebal"
                 active={state?.bold}
-                disabled={!editor}
-                onClick={() => editor?.chain().focus().toggleBold().run()}
+                disabled={!editor && !hfEditing}
+                onClick={() =>
+                  hfEditing
+                    ? toggleHfFormatFlag("bold")
+                    : editor?.chain().focus().toggleBold().run()
+                }
               >
                 <Bold className="h-3.5 w-3.5" />
               </ToolButton>
               <ToolButton
                 title="Miring"
                 active={state?.italic}
-                disabled={!editor}
-                onClick={() => editor?.chain().focus().toggleItalic().run()}
+                disabled={!editor && !hfEditing}
+                onClick={() =>
+                  hfEditing
+                    ? toggleHfFormatFlag("italic")
+                    : editor?.chain().focus().toggleItalic().run()
+                }
               >
                 <Italic className="h-3.5 w-3.5" />
               </ToolButton>
               <ToolButton
                 title="Garis bawah"
                 active={state?.underline}
-                disabled={!editor}
-                onClick={() => editor?.chain().focus().toggleUnderline().run()}
+                disabled={!editor && !hfEditing}
+                onClick={() =>
+                  hfEditing
+                    ? toggleHfFormatFlag("underline")
+                    : editor?.chain().focus().toggleUnderline().run()
+                }
               >
                 <Underline className="h-3.5 w-3.5" />
               </ToolButton>
               <ToolButton
                 title="Coret"
                 active={state?.strike}
-                disabled={!editor}
+                disabled={!editor || Boolean(hfEditing)}
                 onClick={() => editor?.chain().focus().toggleStrike().run()}
               >
                 <Strikethrough className="h-3.5 w-3.5" />
@@ -1741,7 +2877,7 @@ export function RichTextEditor({
               <ToolButton
                 title="Kode inline"
                 active={state?.code}
-                disabled={!editor}
+                disabled={!editor || Boolean(hfEditing)}
                 onClick={() => editor?.chain().focus().toggleCode().run()}
               >
                 <Code className="h-3.5 w-3.5" />
@@ -1753,7 +2889,7 @@ export function RichTextEditor({
                 title="Rata kiri"
                 active={state?.align === "left"}
                 disabled={!editor}
-                onClick={() => setAlign("left")}
+                onClick={() => chooseAlign("left")}
               >
                 <AlignLeft className="h-3.5 w-3.5" />
               </ToolButton>
@@ -1761,7 +2897,7 @@ export function RichTextEditor({
                 title="Rata tengah"
                 active={state?.align === "center"}
                 disabled={!editor}
-                onClick={() => setAlign("center")}
+                onClick={() => chooseAlign("center")}
               >
                 <AlignCenter className="h-3.5 w-3.5" />
               </ToolButton>
@@ -1769,14 +2905,14 @@ export function RichTextEditor({
                 title="Rata kanan"
                 active={state?.align === "right"}
                 disabled={!editor}
-                onClick={() => setAlign("right")}
+                onClick={() => chooseAlign("right")}
               >
                 <AlignRight className="h-3.5 w-3.5" />
               </ToolButton>
               <ToolButton
                 title="Rata kiri-kanan"
                 active={state?.align === "justify"}
-                disabled={!editor}
+                disabled={!editor || Boolean(hfEditing)}
                 onClick={() => setAlign("justify")}
               >
                 <AlignJustify className="h-3.5 w-3.5" />
@@ -1787,7 +2923,7 @@ export function RichTextEditor({
               <ToolButton
                 title="List tak berurut"
                 active={state?.bulletList}
-                disabled={!editor}
+                disabled={!editor || Boolean(hfEditing)}
                 onClick={() => editor?.chain().focus().toggleBulletList().run()}
               >
                 <List className="h-3.5 w-3.5" />
@@ -1795,7 +2931,7 @@ export function RichTextEditor({
               <ToolButton
                 title="List berurut"
                 active={state?.orderedList}
-                disabled={!editor}
+                disabled={!editor || Boolean(hfEditing)}
                 onClick={() => editor?.chain().focus().toggleOrderedList().run()}
               >
                 <ListOrdered className="h-3.5 w-3.5" />
@@ -1803,7 +2939,7 @@ export function RichTextEditor({
               <ToolButton
                 title="Kutipan"
                 active={state?.blockquote}
-                disabled={!editor}
+                disabled={!editor || Boolean(hfEditing)}
                 onClick={() => editor?.chain().focus().toggleBlockquote().run()}
               >
                 <Quote className="h-3.5 w-3.5" />
@@ -1811,7 +2947,7 @@ export function RichTextEditor({
               <ToolButton
                 title="Blok kode"
                 active={state?.codeBlock}
-                disabled={!editor}
+                disabled={!editor || Boolean(hfEditing)}
                 onClick={() => editor?.chain().focus().toggleCodeBlock().run()}
               >
                 <Code className="h-3.5 w-3.5" />
@@ -1822,7 +2958,7 @@ export function RichTextEditor({
               <ToolButton
                 title="Sorot teks"
                 active={state?.highlight}
-                disabled={!editor}
+                disabled={!editor || Boolean(hfEditing)}
                 onClick={() =>
                   editor
                     ?.chain()
@@ -1848,19 +2984,23 @@ export function RichTextEditor({
                   type="color"
                   aria-label="Warna teks"
                   title="Warna teks"
-                  disabled={!editor}
+                  disabled={!editor && !hfEditing}
                   value={state?.color ?? "#000000"}
                   onChange={(event) =>
-                    editor?.chain().focus().setColor(event.target.value).run()
+                    hfEditing
+                      ? updateHfFormat({ color: event.target.value })
+                      : editor?.chain().focus().setColor(event.target.value).run()
                   }
                   className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default"
                 />
               </label>
               <ToolButton
                 title="Hapus format"
-                disabled={!editor}
+                disabled={!editor && !hfEditing}
                 onClick={() =>
-                  editor?.chain().focus().unsetAllMarks().clearNodes().run()
+                  hfEditing
+                    ? clearHfFormat()
+                    : editor?.chain().focus().unsetAllMarks().clearNodes().run()
                 }
               >
                 <Eraser className="h-3.5 w-3.5" />
@@ -1868,17 +3008,37 @@ export function RichTextEditor({
 
               <ToolbarDivider />
 
-              <ToolButton
-                title="Tautan"
-                active={state?.link}
-                disabled={!editor}
-                onClick={setLink}
-              >
-                <LinkIcon className="h-3.5 w-3.5" />
-              </ToolButton>
+              <div ref={linkBoxRef} className="flex items-center gap-1">
+                <ToolButton
+                  title={linkInputOpen ? "Tutup input tautan" : "Tautan"}
+                  active={state?.link || linkInputOpen}
+                  disabled={!editor || Boolean(hfEditing)}
+                  onClick={toggleLinkInput}
+                >
+                  <LinkIcon className="h-3.5 w-3.5" />
+                </ToolButton>
+                {linkInputOpen ? (
+                  <input
+                    autoFocus
+                    type="url"
+                    aria-label="URL tautan"
+                    title="URL tautan — tekan Enter untuk menerapkan, kosongkan untuk menghapus"
+                    placeholder="https://..."
+                    value={linkUrl}
+                    onChange={(event) => setLinkUrl(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        applyLink();
+                      }
+                    }}
+                    className="h-7 w-[13rem] rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand"
+                  />
+                ) : null}
+              </div>
               <ToolButton
                 title="Hapus tautan"
-                disabled={!editor || !state?.link}
+                disabled={!editor || Boolean(hfEditing) || !state?.link}
                 onClick={() =>
                   editor?.chain().focus().extendMarkRange("link").unsetLink().run()
                 }
@@ -1887,10 +3047,20 @@ export function RichTextEditor({
               </ToolButton>
               <ToolButton
                 title="Garis pemisah"
-                disabled={!editor}
+                disabled={!editor || Boolean(hfEditing)}
                 onClick={() => editor?.chain().focus().setHorizontalRule().run()}
               >
                 <Minus className="h-3.5 w-3.5" />
+              </ToolButton>
+
+              <ToolbarDivider />
+
+              <ToolButton
+                title="Sisipkan kondisi (jika/maka)"
+                disabled={!editor || Boolean(hfEditing)}
+                onClick={insertConditional}
+              >
+                <GitBranch className="h-3.5 w-3.5" />
               </ToolButton>
 
               <ToolbarDivider />
@@ -1900,11 +3070,10 @@ export function RichTextEditor({
                 <ToolButton
                   title="Sisipkan tabel"
                   active={openMenu === "table" || inTable}
-                  disabled={!editor}
+                  disabled={!editor || Boolean(hfEditing)}
                   onClick={toggleTableMenu}
                 >
-                  <Table2 className="h-3.5 w-3.5" />
-                  <span className="text-[11px]">Tabel</span>
+                                    <Table2 className="h-3.5 w-3.5" />
                 </ToolButton>
                 {openMenu === "table" && typeof document !== "undefined"
                   ? createPortal(
@@ -2010,11 +3179,10 @@ export function RichTextEditor({
                 <ToolButton
                   title="Sisipkan gambar"
                   active={openMenu === "image"}
-                  disabled={!editor}
+                  disabled={!editor || Boolean(hfEditing)}
                   onClick={toggleImageMenu}
                 >
                   <ImagePlus className="h-3.5 w-3.5" />
-                  <span className="text-[11px]">Gambar</span>
                 </ToolButton>
                 {openMenu === "image" && typeof document !== "undefined"
                   ? createPortal(
@@ -2076,11 +3244,10 @@ export function RichTextEditor({
                   <ToolButton
                     title="Sisipkan component"
                     active={openMenu === "component"}
-                    disabled={!editor}
+                    disabled={!editor || Boolean(hfEditing)}
                     onClick={toggleComponentMenu}
                   >
                     <Boxes className="h-3.5 w-3.5" />
-                    <span className="text-[11px]">Component</span>
                   </ToolButton>
                   {openMenu === "component" && typeof document !== "undefined"
                     ? createPortal(
@@ -2128,11 +3295,10 @@ export function RichTextEditor({
                   <ToolButton
                     title="Sisipkan data global"
                     active={openMenu === "data"}
-                    disabled={!editor}
+                    disabled={!editor || Boolean(hfEditing)}
                     onClick={toggleDataMenu}
                   >
                     <Database className="h-3.5 w-3.5" />
-                    <span className="text-[11px]">Data</span>
                   </ToolButton>
                   {openMenu === "data" && typeof document !== "undefined"
                     ? createPortal(
@@ -2164,11 +3330,10 @@ export function RichTextEditor({
                   <ToolButton
                     title="Sisipkan loop data"
                     active={openMenu === "loop" || activeLoop !== null}
-                    disabled={!editor}
+                    disabled={!editor || Boolean(hfEditing)}
                     onClick={toggleLoopMenu}
                   >
                     <Repeat className="h-3.5 w-3.5" />
-                    <span className="text-[11px]">Loop</span>
                   </ToolButton>
                   {openMenu === "loop" && typeof document !== "undefined"
                     ? createPortal(
@@ -2182,6 +3347,67 @@ export function RichTextEditor({
                             connections={connectionList}
                             onInsert={insertLoop}
                           />
+                        </div>,
+                        document.body,
+                      )
+                    : null}
+                </div>
+              ) : null}
+
+              {allowLayout ? (
+                <div className="relative">
+                  <ToolButton
+                    title="Header & Footer: sunting header, footer, dan nomor halaman"
+                    active={openMenu === "headerFooter" || hfEditing !== null}
+                    disabled={!editor || readOnly}
+                    onClick={() =>
+                      setOpenMenu((current) =>
+                        current === "headerFooter" ? null : "headerFooter",
+                      )
+                    }
+                  >
+                    <PanelTop className="h-3.5 w-3.5" />
+                  </ToolButton>
+                  {openMenu === "headerFooter" && typeof document !== "undefined"
+                    ? createPortal(
+                        <div
+                          ref={popoverRef}
+                          style={popoverStyle}
+                          className="animate-fade fixed w-[17rem] rounded-[6px] border border-line bg-canvas p-2.5 shadow-float"
+                        >
+                          <p className="mb-1.5 text-[11px] font-semibold text-ink">
+                            Header &amp; Footer
+                          </p>
+                          <div className="flex flex-col gap-1">
+                            <button
+                              type="button"
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => {
+                                startHfEdit("header", variantForPage(0, headerFooter), 0);
+                                setOpenMenu(null);
+                              }}
+                              className="flex items-center gap-1.5 rounded-[4px] border border-line bg-warm/40 px-2 py-1.5 text-left text-[11px] text-ink transition-colors hover:border-brand/40 hover:bg-brand-soft"
+                            >
+                              <PanelTop className="h-3.5 w-3.5 text-muted" />
+                              Sunting Header
+                            </button>
+                            <button
+                              type="button"
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => {
+                                startHfEdit("footer", variantForPage(0, headerFooter), 0);
+                                setOpenMenu(null);
+                              }}
+                              className="flex items-center gap-1.5 rounded-[4px] border border-line bg-warm/40 px-2 py-1.5 text-left text-[11px] text-ink transition-colors hover:border-brand/40 hover:bg-brand-soft"
+                            >
+                              <PanelTop className="h-3.5 w-3.5 rotate-180 text-muted" />
+                              Sunting Footer
+                            </button>
+                          </div>
+                          <p className="mt-1.5 text-[10px] leading-relaxed text-faint">
+                            Klik dua kali area kepala atau kaki halaman untuk membuka tab Header
+                            &amp; Footer.
+                          </p>
                         </div>,
                         document.body,
                       )
@@ -2206,6 +3432,213 @@ export function RichTextEditor({
                 <Redo2 className="h-3.5 w-3.5" />
               </ToolButton>
             </div>
+          ) : activeTab === "condition" && activeCondition && editor ? (
+            <div
+              id="rte-panel-condition"
+              role="tabpanel"
+              aria-labelledby="rte-tab-condition"
+              className="flex flex-col gap-2 border-b border-line bg-canvas p-2"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-muted">
+                  Cabang Maka tampil saat kondisi terpenuhi; cabang Lainnya tampil jika tidak.
+                </span>
+                <ToolbarDivider />
+                <ToolButton
+                  title="Keluarkan isi dari blok kondisi"
+                  disabled={!editor}
+                  onClick={() => {
+                    unwrapConditional(editor);
+                    setActiveCondition(null);
+                    setTab("home");
+                  }}
+                >
+                  <span className="text-[11px]">Keluarkan isi</span>
+                </ToolButton>
+                <ToolButton
+                  title="Hapus blok kondisi"
+                  disabled={!editor}
+                  onClick={() => {
+                    deleteConditional(editor);
+                    setActiveCondition(null);
+                    setTab("home");
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span className="text-[11px]">Hapus</span>
+                </ToolButton>
+              </div>
+              <ConditionEditor
+                conditions={activeCondition.conditions}
+                match={activeCondition.match}
+                variables={conditionVariables}
+                onChange={(conditions) => {
+                  updateConditionalAttrs(editor, { conditions });
+                  setActiveCondition({ ...activeCondition, conditions });
+                }}
+                onMatchChange={(match) => {
+                  updateConditionalAttrs(editor, { match });
+                  setActiveCondition({ ...activeCondition, match });
+                }}
+              />
+            </div>
+          ) : activeTab === "headerFooter" && allowLayout && hfEditing ? (
+            <HeaderFooterPanel
+              config={headerFooter}
+              editing={hfEditing}
+              activeSegment={hfSegment}
+              pageCount={pageCount}
+              onChange={updateHeaderFooter}
+              onChangePart={updateHfPart}
+              onChangePageNumber={updateHfPageNumber}
+              onStartEdit={startHfEdit}
+              onSetSegment={(segment) => {
+                setHfSegment(segment);
+                hfLayerRef.current?.focusSegment(segment);
+              }}
+              onInsertText={(text) => hfLayerRef.current?.insertText(text)}
+              onAddImage={hfAddImage}
+              onRemoveImage={hfRemoveImage}
+              onAddSection={hfAddSection}
+              onRemoveSection={hfRemoveSection}
+              onClose={closeHfEdit}
+            />
+          ) : activeTab === "layout" && allowLayout ? (
+            <div
+              id="rte-panel-layout"
+              role="tabpanel"
+              aria-labelledby="rte-tab-layout"
+              className="relative flex flex-wrap items-center gap-1 border-b border-line bg-canvas p-2"
+            >
+              <div ref={layoutSettingsRef} className="relative">
+                <ToolButton
+                  title="Pengaturan halaman (ukuran, orientasi, margin)"
+                  active={layoutSettingsOpen}
+                  disabled={!editor || readOnly}
+                  onClick={() => setLayoutSettingsOpen((open) => !open)}
+                >
+                  <Settings2 className="h-3.5 w-3.5" />
+                </ToolButton>
+                {layoutSettingsOpen ? (
+                  <div className="animate-fade absolute left-0 top-full z-50 mt-1 w-[18rem] rounded-[6px] border border-line bg-canvas p-3 shadow-float">
+                    <p className="mb-2 text-[11px] font-semibold text-ink">
+                      Pengaturan halaman
+                      <span className="ml-1 font-normal text-faint">
+                        {layoutTargetInfo.sectionIndex > 0
+                          ? `· Bagian ${layoutTargetInfo.sectionIndex + 1} (mulai hlm. ${sectionStartPage(headerFooter, layoutTargetInfo.sectionIndex)})`
+                          : "· Semua halaman"}
+                      </span>
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="flex flex-col gap-1 text-[10.5px] text-muted">
+                        Ukuran
+                        <select
+                          aria-label="Ukuran kertas"
+                          disabled={readOnly}
+                          value={layoutTargetInfo.setup.paper}
+                          onChange={(event) =>
+                            updateLayoutSetup({ paper: event.target.value as PaperSize })
+                          }
+                          className="h-7 w-full rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand"
+                        >
+                          {(Object.keys(PAPER_LABELS) as PaperSize[]).map((paper) => (
+                            <option key={paper} value={paper}>
+                              {PAPER_LABELS[paper]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1 text-[10.5px] text-muted">
+                        Orientasi
+                        <select
+                          aria-label="Orientasi halaman"
+                          disabled={readOnly}
+                          value={layoutTargetInfo.setup.orientation}
+                          onChange={(event) =>
+                            updateLayoutSetup({
+                              orientation:
+                                event.target.value === "landscape" ? "landscape" : "portrait",
+                            })
+                          }
+                          className="h-7 w-full rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand"
+                        >
+                          <option value="portrait">Potret</option>
+                          <option value="landscape">Lanskap</option>
+                        </select>
+                      </label>
+                    </div>
+                    <p className="mb-1 mt-2.5 text-[10.5px] text-muted">Margin (cm)</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(
+                        [
+                          ["top", "Atas"],
+                          ["right", "Kanan"],
+                          ["bottom", "Bawah"],
+                          ["left", "Kiri"],
+                        ] as Array<[keyof PageConfig["margins"], string]>
+                      ).map(([key, label]) => (
+                        <label
+                          key={key}
+                          className="flex flex-col gap-1 text-[10.5px] text-muted"
+                          title={`Margin ${label}`}
+                        >
+                          {label}
+                          <input
+                            type="number"
+                            aria-label={`Margin ${label}`}
+                            disabled={readOnly}
+                            min={0.5}
+                            max={6}
+                            step={0.01}
+                            value={Number((layoutTargetInfo.setup.margins[key] / 10).toFixed(2))}
+                            onChange={(event) => setPageMargin(key, event.target.value)}
+                            className="h-7 w-full rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!editor || readOnly}
+                      onClick={() =>
+                        updateLayoutSetup({
+                          paper: DEFAULT_PAGE.paper,
+                          orientation: DEFAULT_PAGE.orientation,
+                          margins: { ...DEFAULT_PAGE.margins },
+                        })
+                      }
+                      className="mt-3 flex h-7 w-full items-center justify-center gap-1 rounded-[4px] border border-line bg-warm text-[11px] text-muted transition-colors hover:bg-line hover:text-ink disabled:opacity-40"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Reset ke default
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+              <ToolbarDivider />
+              <ToolButton
+                title="Halaman berikutnya baru: header, footer, dan pengaturan kertas sendiri mulai halaman berikutnya"
+                disabled={!editor || readOnly || !canAddFreshSection}
+                onClick={addFreshSection}
+              >
+                <FilePlus2 className="h-3.5 w-3.5" />
+                <span className="text-[11px]">Halaman berikutnya baru</span>
+              </ToolButton>
+              <ToolbarDivider />
+              <ToolButton
+                title="Sisipkan pemisah halaman"
+                disabled={!editor || readOnly}
+                onClick={insertPageBreak}
+              >
+                <FilePlus className="h-3.5 w-3.5" />
+              </ToolButton>
+              <span className="ml-auto text-[11px] text-faint">
+                {layoutTargetInfo.sectionIndex > 0
+                  ? `Bagian ${layoutTargetInfo.sectionIndex + 1} (mulai hlm. ${sectionStartPage(headerFooter, layoutTargetInfo.sectionIndex)}) · `
+                  : "Semua halaman · "}
+                {pageCount} halaman
+              </span>
+            </div>
           ) : activeTab === "render" ? (
             <div
               id="rte-panel-render"
@@ -2213,9 +3646,6 @@ export function RichTextEditor({
               aria-labelledby="rte-tab-render"
               className="flex flex-wrap items-center gap-1 border-b border-line bg-canvas p-2"
             >
-              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                Render
-              </span>
               <span className="text-[11px] text-muted">
                 Pratinjau bersih tanpa penanda komponen, data, dan loop.
               </span>
@@ -2253,9 +3683,6 @@ export function RichTextEditor({
                 }
               }}
             >
-              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                Perataan
-              </span>
               <ToolButton
                 title="Rata kiri gambar"
                 active={state?.imageAlign === "left"}
@@ -2283,9 +3710,6 @@ export function RichTextEditor({
 
               <ToolbarDivider />
 
-              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                Ukuran (px)
-              </span>
               <input
                 type="number"
                 aria-label="Lebar gambar"
@@ -2336,9 +3760,6 @@ export function RichTextEditor({
 
               <ToolbarDivider />
 
-              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                Putar & balik
-              </span>
               <ToolButton
                 title="Putar 90 derajat ke kiri"
                 disabled={!editor}
@@ -2376,9 +3797,6 @@ export function RichTextEditor({
 
               <ToolbarDivider />
 
-              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                Gaya
-              </span>
               <select
                 aria-label="Bingkai gambar"
                 title="Bingkai gambar"
@@ -2411,9 +3829,6 @@ export function RichTextEditor({
 
               <ToolbarDivider />
 
-              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                Transparansi
-              </span>
               <input
                 type="range"
                 aria-label="Transparansi gambar"
@@ -2489,9 +3904,6 @@ export function RichTextEditor({
               aria-labelledby="rte-tab-variable"
               className="flex flex-wrap items-center gap-1 border-b border-line bg-canvas p-2"
             >
-              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                Data global
-              </span>
               <select
                 aria-label="Pilih tabel data"
                 title="Pilih tabel data"
@@ -2514,9 +3926,6 @@ export function RichTextEditor({
               {activeTable ? (
                 <>
                   <ToolbarDivider />
-                  <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                    Baris
-                  </span>
                   <ToolButton
                     title="Baris sebelumnya"
                     disabled={!editor || !activeConnection || activeRowCount <= 0 || activeRowIndex <= 0}
@@ -2543,9 +3952,6 @@ export function RichTextEditor({
                   </ToolButton>
 
                   <ToolbarDivider />
-                  <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                    Sisipkan
-                  </span>
                   <select
                     aria-label="Sisipkan field data"
                     title="Sisipkan field data"
@@ -2602,9 +4008,6 @@ export function RichTextEditor({
               aria-labelledby="rte-tab-table"
               className="flex flex-wrap items-center gap-1 border-b border-line bg-canvas p-2"
             >
-              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                Baris
-              </span>
               <ToolButton
                 title="Sisipkan baris di atas"
                 disabled={!editor}
@@ -2632,9 +4035,6 @@ export function RichTextEditor({
 
               <ToolbarDivider />
 
-              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                Kolom
-              </span>
               <ToolButton
                 title="Sisipkan kolom di kiri"
                 disabled={!editor}
@@ -2662,9 +4062,6 @@ export function RichTextEditor({
 
               <ToolbarDivider />
 
-              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                Sel
-              </span>
               <ToolButton
                 title="Gabung sel"
                 disabled={!editor || !state?.canMergeCells}
@@ -2684,9 +4081,6 @@ export function RichTextEditor({
 
               <ToolbarDivider />
 
-              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                Judul
-              </span>
               <ToolButton
                 title="Jadikan / batalkan baris judul"
                 disabled={!editor}
@@ -2715,9 +4109,6 @@ export function RichTextEditor({
 
               <ToolbarDivider />
 
-              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
-                Perataan sel
-              </span>
               <ToolButton
                 title="Rata kiri sel"
                 active={state?.cellAlign === "left"}
@@ -2775,17 +4166,155 @@ export function RichTextEditor({
       ) : null}
 
       {variant === "page" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto bg-warm-deep/50 px-4 py-6 sm:px-8">
-          <div className={activeTab === "render" ? "hidden" : undefined}>
-            <EditorContent editor={editor} />
-          </div>
-          {activeTab === "render" ? (
+        paginatedMode ? (
+          <div
+            className="rte-page-viewport min-h-0 flex-1 overflow-auto bg-warm-deep/50 px-4 py-6 sm:px-8"
+            ref={viewportRef}
+          >
+            {activeTab === "render" ? (
+              <div
+                className="rte-page-frame"
+                style={{
+                  width: renderWidthPx * zoomScale,
+                  height: renderStageHeightPx * zoomScale,
+                }}
+              >
+                <div
+                  className="rte-page-stage"
+                  style={{
+                    width: renderWidthPx,
+                    minHeight: renderStageHeightPx,
+                    transform: `scale(${zoomScale})`,
+                    transformOrigin: "top left",
+                  }}
+                >
+                  {(renderPages.length > 0 ? renderPages : [""]).map(
+                    (pageHtml, index, list) => {
+                      const geo = renderGeometryAt(index);
+                      return (
+                      <div
+                        key={index}
+                        className="rte-page-sheet doc-body"
+                        style={
+                          {
+                            position: "relative",
+                            left: 0,
+                            top: 0,
+                            width: geo.width,
+                            height: "auto",
+                            minHeight: geo.height,
+                            marginBottom: index < list.length - 1 ? PAGE_GAP_PX : 0,
+                            paddingTop: geo.marginTop,
+                            paddingRight: geo.marginRight,
+                            paddingBottom: geo.marginBottom,
+                            paddingLeft: geo.marginLeft,
+                            "--doc-font": pageConfig.fontFamily,
+                            "--doc-font-size": pageConfig.fontSize,
+                            "--doc-line-height": pageConfig.lineHeight,
+                          } as CSSProperties
+                        }
+                      >
+                        <div
+                          className="doc-richtext rte-content"
+                          dangerouslySetInnerHTML={{ __html: pageHtml }}
+                        />
+                        <HeaderFooterSheetMarks
+                          config={headerFooter}
+                          pageIndex={index}
+                          pageCount={Math.max(1, renderPages.length)}
+                          geometry={geo}
+                          renderInfo={hfRenderInfo}
+                          fontFamily={`'${pageConfig.fontFamily}', serif`}
+                          fontSize={`${Math.max(8, pageConfig.fontSize - 2)}pt`}
+                        />
+                      </div>
+                      );
+                    },
+                  )}
+                </div>
+              </div>
+            ) : null}
             <div
-              className={cn(PAPER_CONTENT_CLASS, "rte-render-preview")}
-              dangerouslySetInnerHTML={{ __html: renderPreviewHtml }}
-            />
-          ) : null}
-        </div>
+              className={cn("rte-page-frame", activeTab === "render" && "hidden")}
+              style={{
+                width: stageWidthPx * zoomScale,
+                height: stageHeightPx * zoomScale,
+              }}
+            >
+              <div
+                className="rte-page-stage"
+                style={{
+                  width: stageWidthPx,
+                  minHeight: stageHeightPx,
+                  transform: `scale(${zoomScale})`,
+                  transformOrigin: "top left",
+                }}
+              >
+                <div className="rte-page-sheets" aria-hidden="true">
+                  {Array.from({ length: pageCount }).map((_, index) => {
+                    const geo = pageGeometryAt(index);
+                    return (
+                      <div
+                        key={index}
+                        className="rte-page-sheet"
+                        style={{
+                          top: geo.top,
+                          width: geo.width,
+                          height: geo.height,
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+                <div
+                  className="rte-page-content"
+                  onDoubleClick={() => {
+                    if (hfEditing) closeHfEdit();
+                  }}
+                  style={{
+                    paddingTop: baseGeometry.marginTop,
+                    fontFamily: `'${pageConfig.fontFamily}', serif`,
+                    fontSize: `${pageConfig.fontSize}pt`,
+                    lineHeight: pageConfig.lineHeight,
+                    opacity: hfEditing && !headerFooter.showDocumentText ? 0.18 : 1,
+                    transition: "opacity 150ms ease",
+                  }}
+                >
+                  <EditorContent editor={editor} />
+                </div>
+                {allowLayout ? (
+                  <HeaderFooterLayer
+                    ref={hfLayerRef}
+                    config={headerFooter}
+                    pageCount={pageCount}
+                    pages={pageGeometries}
+                    editing={hfEditing}
+                    activeSegment={hfSegment}
+                    onSegmentFocus={setHfSegment}
+                    onStartEdit={startHfEdit}
+                    onChangePart={updateHfPart}
+                    renderInfo={hfRenderInfo}
+                    fontFamily={`'${pageConfig.fontFamily}', serif`}
+                    fontSize={`${Math.max(8, pageConfig.fontSize - 2)}pt`}
+                    onRemoveImage={hfRemoveImage}
+                  />
+                ) : null}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="min-h-0 flex-1 overflow-y-auto bg-warm-deep/50 px-4 py-6 sm:px-8">
+            <div className={activeTab === "render" ? "hidden" : undefined}>
+              <EditorContent editor={editor} />
+            </div>
+            {activeTab === "render" ? (
+              <div
+                className={cn(PAPER_CONTENT_CLASS, "rte-render-preview")}
+                dangerouslySetInnerHTML={{ __html: renderPreviewHtml }}
+              />
+            ) : null}
+          </div>
+        )
       ) : (
         <>
           <div className={activeTab === "render" ? "hidden" : undefined}>
@@ -2799,6 +4328,40 @@ export function RichTextEditor({
           ) : null}
         </>
       )}
+
+      {paginatedMode ? (
+        <div className="absolute bottom-3 right-3 z-30 flex items-center gap-0.5 rounded-[6px] border border-line bg-canvas/95 p-1 shadow-float">
+          <button
+            type="button"
+            title="Perkecil tampilan"
+            aria-label="Perkecil tampilan"
+            disabled={zoom <= 50}
+            onClick={() => setZoom((current) => Math.max(50, current - 10))}
+            className="flex h-7 w-7 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-warm hover:text-ink disabled:opacity-40"
+          >
+            <ZoomOut className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Kembalikan zoom ke 100%"
+            aria-label="Kembalikan zoom ke 100%"
+            onClick={() => setZoom(100)}
+            className="h-7 min-w-12 rounded-[4px] px-1.5 text-[11px] font-medium text-ink transition-colors hover:bg-warm"
+          >
+            {zoom}%
+          </button>
+          <button
+            type="button"
+            title="Perbesar tampilan"
+            aria-label="Perbesar tampilan"
+            disabled={zoom >= 200}
+            onClick={() => setZoom((current) => Math.min(200, current + 10))}
+            className="flex h-7 w-7 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-warm hover:text-ink disabled:opacity-40"
+          >
+            <ZoomIn className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
 
       <ConfirmDialog
         open={Boolean(enableEditTarget)}

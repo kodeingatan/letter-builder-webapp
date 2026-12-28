@@ -1,10 +1,21 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { mergeAttributes, Node as TiptapNode, type Editor } from "@tiptap/core";
 import { DOMSerializer, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model";
 import { NodeSelection } from "@tiptap/pm/state";
-import { Plus, Repeat, Trash2 } from "lucide-react";
+import {
+  ArrowUpDown,
+  Database,
+  Eye,
+  Filter,
+  Plus,
+  Repeat,
+  Settings2,
+  Trash2,
+  Unlink,
+} from "lucide-react";
+import { useDismissOnOutside } from "./global-data";
 import { cn } from "@/lib/utils";
 import { escapeHtml } from "@/lib/documents/blocks";
 import { renderRichText } from "@/lib/documents/engine";
@@ -918,6 +929,44 @@ export function LoopInsertPopover({
   );
 }
 
+function LoopIconButton({
+  title,
+  active,
+  disabled,
+  danger,
+  onClick,
+  children,
+}: {
+  title: string;
+  active?: boolean;
+  disabled?: boolean;
+  danger?: boolean;
+  onClick?: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      aria-pressed={active}
+      disabled={disabled}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={onClick}
+      className={cn(
+        "flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] border transition-colors disabled:opacity-40",
+        active
+          ? "border-brand/40 bg-brand-soft text-brand"
+          : danger
+            ? "border-transparent text-muted hover:border-danger/40 hover:bg-warm hover:text-danger"
+            : "border-transparent text-muted hover:bg-warm hover:text-ink",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
 /** Contextual "Loop" tab toolbar shown while a loop block is active. */
 export function LoopPanel({
   tables,
@@ -938,203 +987,271 @@ export function LoopPanel({
 }) {
   const table = tables.find((item) => item.id === loop.tableId) ?? null;
   const fields = table?.fields ?? [];
+  const [open, setOpen] = useState<"data" | "order" | "filter" | "field" | null>(null);
+  const dataRef = useRef<HTMLDivElement>(null);
+  const orderRef = useRef<HTMLDivElement>(null);
+  const filterRef = useRef<HTMLDivElement>(null);
+  const fieldRef = useRef<HTMLDivElement>(null);
+  const toggle = (key: "data" | "order" | "filter" | "field") =>
+    setOpen((current) => (current === key ? null : key));
+  useDismissOnOutside(open === "data", () => setOpen(null), [dataRef]);
+  useDismissOnOutside(open === "order", () => setOpen(null), [orderRef]);
+  useDismissOnOutside(open === "filter", () => setOpen(null), [filterRef]);
+  useDismissOnOutside(open === "field", () => setOpen(null), [fieldRef]);
+  const popoverClass =
+    "animate-fade absolute left-0 top-full z-50 mt-1 rounded-[6px] border border-line bg-canvas p-2.5 shadow-float";
+  const labelClass = "flex flex-col gap-1 text-[10.5px] text-muted";
+  const selectClass = cn(fieldClass, "w-full");
   return (
     <div
       id="rte-panel-loop"
       role="tabpanel"
       aria-labelledby="rte-tab-loop"
-      className="flex flex-wrap items-center gap-1 border-b border-line bg-canvas p-2"
+      className="relative flex flex-wrap items-center gap-1 border-b border-line bg-canvas p-2"
     >
-      <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-faint">
-        Loop
-      </span>
-      <select
-        aria-label="Sumber tabel loop"
-        title="Sumber tabel loop"
-        value={loop.tableId}
-        onChange={(event) => {
-          const next = tables.find((item) => item.id === event.target.value);
-          if (!next) return;
-          onUpdate({
-            tableId: next.id,
-            slug: next.slug,
-            tableName: next.name,
-            filter: loop.filter.filter((item) =>
-              next.fields.some((field) => field.name === item.field),
-            ),
-            orderBy: next.fields.some((field) => field.name === loop.orderBy)
-              ? loop.orderBy
-              : "",
-          });
-        }}
-        className={cn(fieldClass, "max-w-[9rem]")}
-      >
-        {!table ? <option value={loop.tableId}>{loop.tableName || "Tabel"}</option> : null}
-        {tables.map((item) => (
-          <option key={item.id} value={item.id}>
-            {item.name}
-          </option>
-        ))}
-      </select>
 
-      <select
-        aria-label="Format tampilan loop"
-        title="Format tampilan loop"
-        value={loop.format}
-        onChange={(event) => onUpdate({ format: event.target.value as LoopFormat })}
-        className={cn(fieldClass, "max-w-[8.5rem]")}
-      >
-        <option value="table">Tabel</option>
-        <option value="list">List</option>
-        <option value="custom">Format sendiri</option>
-      </select>
-
-      {loop.format === "list" ? (
-        <select
-          aria-label="Marker list loop"
-          title="Marker list loop"
-          value={loop.marker}
-          onChange={(event) =>
-            onUpdate({ marker: event.target.value === "number" ? "number" : "bullet" })
-          }
-          className={cn(fieldClass, "max-w-[7.5rem]")}
+      <div ref={dataRef} className="relative">
+        <LoopIconButton
+          title="Sumber data dan format loop"
+          active={open === "data"}
+          onClick={() => toggle("data")}
         >
-          <option value="bullet">Bullet (•)</option>
-          <option value="number">Nomor (1, 2)</option>
-        </select>
-      ) : null}
-
-      <label className="flex items-center gap-1 text-[10.5px] text-muted">
-        <input
-          type="checkbox"
-          aria-label="Penomoran otomatis"
-          title="Penomoran otomatis"
-          checked={loop.numbering}
-          onChange={(event) => onUpdate({ numbering: event.target.checked })}
-          className="h-3 w-3 accent-[#0075de]"
-        />
-        Nomor
-        {loop.numbering ? (
-          <input
-            type="number"
-            min={1}
-            max={9999}
-            aria-label="Nomor mulai"
-            title="Nomor mulai"
-            value={loop.numberStart}
-            onChange={(event) =>
-              onUpdate({
-                numberStart: Math.max(1, Math.min(9999, Number(event.target.value) || 1)),
-              })
-            }
-            className={cn(fieldClass, "w-[3.5rem]")}
-          />
+          <Database className="h-3.5 w-3.5" />
+        </LoopIconButton>
+        {open === "data" ? (
+          <div className={cn(popoverClass, "w-[16rem]")}>
+            <p className="mb-2 text-[11px] font-semibold text-ink">Sumber data dan format</p>
+            <div className="flex flex-col gap-2">
+              <label className={labelClass}>
+                Tabel sumber
+                <select
+                  aria-label="Sumber tabel loop"
+                  title="Sumber tabel loop"
+                  value={loop.tableId}
+                  onChange={(event) => {
+                    const next = tables.find((item) => item.id === event.target.value);
+                    if (!next) return;
+                    onUpdate({
+                      tableId: next.id,
+                      slug: next.slug,
+                      tableName: next.name,
+                      filter: loop.filter.filter((item) =>
+                        next.fields.some((field) => field.name === item.field),
+                      ),
+                      orderBy: next.fields.some((field) => field.name === loop.orderBy)
+                        ? loop.orderBy
+                        : "",
+                    });
+                  }}
+                  className={selectClass}
+                >
+                  {!table ? <option value={loop.tableId}>{loop.tableName || "Tabel"}</option> : null}
+                  {tables.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className={labelClass}>
+                Format tampilan
+                <select
+                  aria-label="Format tampilan loop"
+                  title="Format tampilan loop"
+                  value={loop.format}
+                  onChange={(event) => onUpdate({ format: event.target.value as LoopFormat })}
+                  className={selectClass}
+                >
+                  <option value="table">Tabel</option>
+                  <option value="list">List</option>
+                  <option value="custom">Format sendiri</option>
+                </select>
+              </label>
+              {loop.format === "list" ? (
+                <label className={labelClass}>
+                  Marker list
+                  <select
+                    aria-label="Marker list loop"
+                    title="Marker list loop"
+                    value={loop.marker}
+                    onChange={(event) =>
+                      onUpdate({ marker: event.target.value === "number" ? "number" : "bullet" })
+                    }
+                    className={selectClass}
+                  >
+                    <option value="bullet">Bullet (•)</option>
+                    <option value="number">Nomor (1, 2)</option>
+                  </select>
+                </label>
+              ) : null}
+              <div className="flex items-center gap-2 text-[10.5px] text-muted">
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    aria-label="Penomoran otomatis"
+                    title="Penomoran otomatis"
+                    checked={loop.numbering}
+                    onChange={(event) => onUpdate({ numbering: event.target.checked })}
+                    className="h-3 w-3 accent-[#0075de]"
+                  />
+                  Penomoran otomatis
+                </label>
+                {loop.numbering ? (
+                  <label className="flex items-center gap-1">
+                    Mulai
+                    <input
+                      type="number"
+                      min={1}
+                      max={9999}
+                      aria-label="Nomor mulai"
+                      title="Nomor mulai"
+                      value={loop.numberStart}
+                      onChange={(event) =>
+                        onUpdate({
+                          numberStart: Math.max(1, Math.min(9999, Number(event.target.value) || 1)),
+                        })
+                      }
+                      className={cn(fieldClass, "w-[3.5rem]")}
+                    />
+                  </label>
+                ) : null}
+              </div>
+              <label className={labelClass}>
+                Teks jika data kosong
+                <input
+                  type="text"
+                  aria-label="Teks jika data kosong"
+                  title="Teks jika data kosong"
+                  placeholder="Jika kosong…"
+                  value={loop.emptyText}
+                  onChange={(event) => onUpdate({ emptyText: event.target.value.slice(0, 200) })}
+                  className={cn(fieldClass, "w-full")}
+                />
+              </label>
+            </div>
+          </div>
         ) : null}
-      </label>
+      </div>
 
-      <select
-        aria-label="Sisipkan field loop"
-        title="Sisipkan field data ke dalam loop"
-        value=""
-        disabled={!table || fields.length === 0}
-        onChange={(event) => {
-          const raw = event.target.value;
-          if (!raw || !table) return;
-          const [fieldName, column] = raw.split("::");
-          if (fieldName === "_number") {
-            onInsertField(table, { name: "_number", label: "Nomor urut", type: "number" });
-            return;
+      <div ref={fieldRef} className="relative">
+        <LoopIconButton
+          title="Sisipkan field data ke dalam loop"
+          active={open === "field"}
+          disabled={!table || fields.length === 0}
+          onClick={() => toggle("field")}
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </LoopIconButton>
+        {open === "field" ? (
+          <div className={cn(popoverClass, "w-[15rem]")}>
+            <p className="mb-2 text-[11px] font-semibold text-ink">Sisipkan field</p>
+            <select
+              aria-label="Sisipkan field loop"
+              title="Sisipkan field data ke dalam loop"
+              value=""
+              disabled={!table || fields.length === 0}
+              onChange={(event) => {
+                const raw = event.target.value;
+                if (!raw || !table) return;
+                const [fieldName, column] = raw.split("::");
+                if (fieldName === "_number") {
+                  onInsertField(table, { name: "_number", label: "Nomor urut", type: "number" });
+                  return;
+                }
+                const field = fields.find((item) => item.name === fieldName);
+                if (field) onInsertField(table, field, column);
+              }}
+              className={cn(fieldClass, "w-full")}
+            >
+              <option value="">Sisipkan field…</option>
+              <option value="_number">Nomor urut</option>
+              {fields.flatMap((field) =>
+                field.relation && field.relation.columns.length > 0
+                  ? field.relation.columns.map((column) => (
+                      <option
+                        key={`${field.name}.${column.name}`}
+                        value={`${field.name}::${column.name}`}
+                      >
+                        {field.label} · {column.label}
+                      </option>
+                    ))
+                  : [
+                      <option key={field.name} value={field.name}>
+                        {field.label}
+                      </option>
+                    ],
+              )}
+            </select>
+          </div>
+        ) : null}
+      </div>
+
+      <div ref={orderRef} className="relative">
+        <LoopIconButton
+          title="Urutan data loop"
+          active={open === "order" || Boolean(loop.orderBy)}
+          onClick={() => toggle("order")}
+        >
+          <ArrowUpDown className="h-3.5 w-3.5" />
+        </LoopIconButton>
+        {open === "order" ? (
+          <div className={cn(popoverClass, "w-[17rem]")}>
+            <p className="mb-2 text-[11px] font-semibold text-ink">Urutan data</p>
+            <OrderEditor
+              fields={fields}
+              orderBy={loop.orderBy}
+              orderDir={loop.orderDir}
+              onChange={onUpdate}
+            />
+          </div>
+        ) : null}
+      </div>
+
+      <div ref={filterRef} className="relative">
+        <LoopIconButton
+          title={
+            loop.filter.length > 0
+              ? `Kondisi data (${loop.filter.length} kondisi aktif)`
+              : "Kondisi data"
           }
-          const field = fields.find((item) => item.name === fieldName);
-          if (field) onInsertField(table, field, column);
-        }}
-        className={cn(fieldClass, "max-w-[9.5rem]")}
-      >
-        <option value="">Sisipkan field…</option>
-        <option value="_number">Nomor urut</option>
-        {fields.flatMap((field) =>
-          field.relation && field.relation.columns.length > 0
-            ? field.relation.columns.map((column) => (
-                <option key={`${field.name}.${column.name}`} value={`${field.name}::${column.name}`}>
-                  {field.label} · {column.label}
-                </option>
-              ))
-            : [
-                <option key={field.name} value={field.name}>
-                  {field.label}
-                </option>,
-              ],
-        )}
-      </select>
-
-      <input
-        type="text"
-        aria-label="Teks jika data kosong"
-        title="Teks jika data kosong"
-        placeholder="Jika kosong…"
-        value={loop.emptyText}
-        onChange={(event) => onUpdate({ emptyText: event.target.value.slice(0, 200) })}
-        className={cn(fieldClass, "w-[7.5rem]")}
-      />
-
-      <OrderEditor
-        fields={fields}
-        orderBy={loop.orderBy}
-        orderDir={loop.orderDir}
-        onChange={onUpdate}
-        className="w-[17rem] shrink-0"
-      />
-
-      <ToolbarDivider />
-
-      <div className="min-w-[15rem] flex-1">
-        <FilterEditor
-          fields={fields}
-          conditions={loop.filter}
-          mode={loop.filterMode}
-          match={loop.filterMatch}
-          onChange={(next) =>
-            onUpdate({
-              filter: next.conditions,
-              filterMode: next.mode,
-              filterMatch: next.match,
-            })
-          }
-        />
+          active={open === "filter" || loop.filter.length > 0}
+          onClick={() => toggle("filter")}
+        >
+          <Filter className="h-3.5 w-3.5" />
+        </LoopIconButton>
+        {open === "filter" ? (
+          <div className={cn(popoverClass, "w-[24rem] max-w-[calc(100vw-2rem)]")}>
+            <p className="mb-2 text-[11px] font-semibold text-ink">Kondisi data</p>
+            <FilterEditor
+              fields={fields}
+              conditions={loop.filter}
+              mode={loop.filterMode}
+              match={loop.filterMatch}
+              onChange={(next) =>
+                onUpdate({
+                  filter: next.conditions,
+                  filterMode: next.mode,
+                  filterMatch: next.match,
+                })
+              }
+            />
+          </div>
+        ) : null}
       </div>
 
       <ToolbarDivider />
 
       {onPreview ? (
-        <button
-          type="button"
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={onPreview}
-          title="Lihat pratinjau hasil render loop saja"
-          className="flex h-7 items-center gap-1 rounded-[4px] border border-brand/40 bg-brand-soft px-2 text-[11px] font-medium text-brand transition-colors hover:bg-brand hover:text-white"
-        >
-          Pratinjau
-        </button>
+        <LoopIconButton title="Pratinjau hasil render loop saja" onClick={onPreview}>
+          <Eye className="h-3.5 w-3.5" />
+        </LoopIconButton>
       ) : null}
-      <button
-        type="button"
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={onUnwrap}
-        title="Lepas loop, isi tetap ada"
-        className="flex h-7 items-center gap-1 rounded-[4px] border border-line bg-canvas px-2 text-[11px] text-muted transition-colors hover:border-brand/40 hover:text-brand"
-      >
-        Lepas loop
-      </button>
-      <button
-        type="button"
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={onDelete}
-        title="Hapus loop beserta isinya"
-        className="flex h-7 items-center gap-1 rounded-[4px] border border-line bg-canvas px-2 text-[11px] text-muted transition-colors hover:border-danger/40 hover:text-danger"
-      >
-        <Trash2 className="h-3 w-3" />
-        Hapus loop
-      </button>
+      <LoopIconButton title="Lepas loop, isi tetap ada" onClick={onUnwrap}>
+        <Unlink className="h-3.5 w-3.5" />
+      </LoopIconButton>
+      <LoopIconButton title="Hapus loop beserta isinya" danger onClick={onDelete}>
+        <Trash2 className="h-3.5 w-3.5" />
+      </LoopIconButton>
     </div>
   );
 }

@@ -183,6 +183,51 @@
   font-weight: 700;
 }
 
+.doc-body .doc-richtext h1 {
+  font-size: 1.35em;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.doc-body .doc-richtext h2 {
+  font-size: 1.2em;
+  font-weight: 700;
+}
+
+.doc-body .doc-richtext h3 {
+  font-size: 1.08em;
+  font-weight: 700;
+}
+
+.doc-body .doc-richtext ul,
+.doc-body .doc-richtext ol {
+  margin: 0;
+  padding-left: 1.5em;
+}
+
+.doc-body .doc-richtext li {
+  margin: 0;
+}
+
+.doc-body .doc-richtext .tableWrapper {
+  margin: 0;
+}
+
+.doc-body .doc-richtext table {
+  font-size: 0.95em;
+}
+
+.doc-body .doc-richtext th,
+.doc-body .doc-richtext td {
+  border-color: #3f3f3f;
+  padding: 4px 6px;
+}
+
+.doc-body .doc-richtext th {
+  background: #f2f2f2;
+  font-weight: 700;
+}
+
 .doc-body .doc-table {
   width: 100%;
   border-collapse: collapse;
@@ -603,6 +648,251 @@
   min-height: 8rem;
 }
 
+/* --------------------------------------- rich text: paginated page layout */
+
+.rte-paginated-content {
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.rte-page-viewport {
+  position: relative;
+}
+
+.rte-page-frame {
+  position: relative;
+  margin: 0 auto;
+}
+
+.rte-page-stage {
+  position: relative;
+}
+
+.rte-page-sheets {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.rte-page-sheet {
+  position: absolute;
+  left: 0;
+  box-sizing: border-box;
+  border: 1px solid #e5e0d8;
+  border-radius: 2px;
+  background: #ffffff;
+  box-shadow: 0 2px 14px rgba(30, 20, 10, 0.12);
+}
+
+.rte-page-content {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 100%;
+  color: #111827;
+}
+
+.rte-page-content .ProseMirror {
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+/* Paginated editor typography mirrors the resolved document preview. */
+.rte-page-content .rte-paginated-content p,
+.rte-page-content .rte-paginated-content h1,
+.rte-page-content .rte-paginated-content h2,
+.rte-page-content .rte-paginated-content h3 {
+  margin: 0;
+}
+
+.rte-page-content .rte-paginated-content h1 {
+  font-size: 1.35em;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: inherit;
+}
+
+.rte-page-content .rte-paginated-content h2 {
+  font-size: 1.2em;
+  font-weight: 700;
+  line-height: inherit;
+}
+
+.rte-page-content .rte-paginated-content h3 {
+  font-size: 1.08em;
+  font-weight: 700;
+  line-height: inherit;
+}
+
+.rte-page-content .rte-paginated-content ul,
+.rte-page-content .rte-paginated-content ol {
+  margin: 0;
+  padding-left: 1.5em;
+}
+
+.rte-page-content .rte-paginated-content li {
+  margin: 0;
+}
+
+.rte-page-content .rte-paginated-content .tableWrapper {
+  margin: 0;
+}
+
+.rte-page-content .rte-paginated-content table {
+  font-size: 0.95em;
+}
+
+.rte-page-content .rte-paginated-content th,
+.rte-page-content .rte-paginated-content td {
+  border-color: #3f3f3f;
+  padding: 4px 6px;
+}
+
+.rte-page-content .rte-paginated-content th {
+  background: #f2f2f2;
+  font-weight: 700;
+}
+
+.rte-page-content .rte-page-gap {
+  vertical-align: top;
+}
+
+/* ------------------------------------------- rich text: page break node */
+
+.rte-content .rte-page-break,
+.ProseMirror .rte-page-break {
+  position: relative;
+  height: 0;
+  margin: 12px 0;
+  border-top: 1.5px dashed #b9b0a4;
+}
+
+.rte-page-break::before {
+  content: "Pemisah halaman";
+  position: absolute;
+  left: 50%;
+  top: -9px;
+  transform: translateX(-50%);
+  padding: 1px 8px;
+  border: 1px solid #ddd4c7;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #8a837a;
+  font-family: var(--font-sans);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+  text-transform: uppercase;
+  white-space: nowrap;
+  user-select: none;
+  pointer-events: none;
+}
+
+.rte-content .rte-page-break.ProseMirror-selectednode,
+.ProseMirror .rte-page-break.ProseMirror-selectednode {
+  outline: 2px solid #0075de;
+  outline-offset: 3px;
+}
+
+/* --------------------------------------------- rich text: condition node */
+
+.ProseMirror .rte-condition-block {
+  position: relative;
+  margin: 14px 0;
+  padding: 16px 8px 8px;
+  border: 1px dashed rgba(0, 117, 222, 0.45);
+  border-left: 3px solid rgba(0, 117, 222, 0.6);
+  border-radius: 6px;
+  background: rgba(0, 117, 222, 0.025);
+}
+
+.ProseMirror .rte-condition-block::before {
+  content: "Kondisi (Jika / Maka)";
+  position: absolute;
+  top: -8px;
+  left: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #0075de;
+  color: #ffffff;
+  font-family: var(--font-sans);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+  text-transform: uppercase;
+  user-select: none;
+  pointer-events: none;
+}
+
+.ProseMirror .rte-condition-block.ProseMirror-selectednode {
+  outline: 2px solid #0075de;
+  outline-offset: 2px;
+}
+
+.ProseMirror .rte-condition-branch {
+  position: relative;
+  padding: 4px 6px;
+  border-radius: 4px;
+}
+
+.ProseMirror .rte-condition-branch + .rte-condition-branch {
+  margin-top: 8px;
+  padding-top: 18px;
+  border-top: 1px dashed rgba(180, 83, 9, 0.3);
+}
+
+.ProseMirror .rte-condition-branch::before {
+  content: "Maka";
+  display: block;
+  margin-bottom: 2px;
+  color: #0075de;
+  font-family: var(--font-sans);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  user-select: none;
+  pointer-events: none;
+}
+
+.ProseMirror .rte-condition-branch-else::before {
+  content: "Lainnya";
+  color: #b45309;
+}
+
+/* ------------------------------------ resolved document: page breaks */
+
+.doc-body [data-rte-page-break] {
+  display: none;
+}
+
+.rte-render-preview [data-rte-page-break] {
+  display: block;
+  height: 0;
+  margin: 12px 0;
+  border: 0;
+  border-top: 1.5px dashed #b9b0a4;
+}
+
 /* ------------------------------------------------------------------ print */
 
 @page {
@@ -618,7 +908,7 @@
     background: #ffffff;
   }
 
-  .doc-sheet {
+  .doc-sheet:not(.paginated-sheet) {
     box-shadow: none !important;
     border: none !important;
     margin: 0 !important;
@@ -628,6 +918,55 @@
 
   .print-break {
     break-after: page;
+    page-break-after: always;
+  }
+
+  .print-break:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  .paginated-document {
+    display: block !important;
+    width: 100% !important;
+  }
+
+  .paginated-document > [aria-hidden="true"] {
+    display: none !important;
+  }
+
+  .paginated-sheet {
+    margin: 0 auto !important;
+    min-height: 0 !important;
+    height: auto !important;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .paginated-sheet:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  .doc-body [data-rte-page-break],
+  .rte-page-break {
+    display: block;
+    height: 0;
+    margin: 0;
+    border: 0;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .rte-page-break::before {
+    display: none;
+  }
+
+  /* A break at the end of the document must not print an empty page. */
+  [data-rte-page-break]:last-child,
+  .rte-page-break:last-child {
+    break-after: auto;
+    page-break-after: auto;
   }
 
   .doc-expression {

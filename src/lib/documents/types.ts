@@ -17,6 +17,96 @@ export interface PageMargins {
   left: number;
 }
 
+export type HeaderFooterSlot = "header" | "footer";
+export type HeaderFooterVariant = "default" | "first" | "even";
+export type HeaderFooterAlign = "left" | "center" | "right";
+export type PageNumberFormat =
+  | "decimal"
+  | "roman-lower"
+  | "roman-upper"
+  | "letters-lower"
+  | "letters-upper";
+
+export interface HeaderFooterTextFormat {
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  fontFamily?: string;
+  /** Font size in points. */
+  fontSize?: number;
+  color?: string;
+}
+
+export interface HeaderFooterText {
+  left: string;
+  center: string;
+  right: string;
+  /** Logo or watermark images shown in this header/footer. */
+  images?: string[];
+  format?: HeaderFooterTextFormat;
+}
+
+export interface SectionPageSetup {
+  paper: PaperSize;
+  orientation: "portrait" | "landscape";
+  margins: PageMargins;
+}
+
+export interface PageNumberConfig {
+  /** Side margin placement; null when the number sits in the header/footer text. */
+  margin: "left" | "right" | null;
+  format: PageNumberFormat;
+  /** Number printed on the first page. */
+  startAt: number;
+}
+
+export interface HeaderFooterSection {
+  /** 1-based page number where this section starts. */
+  startPage: number;
+  header: HeaderFooterText;
+  footer: HeaderFooterText;
+  firstHeader?: HeaderFooterText;
+  firstFooter?: HeaderFooterText;
+  evenHeader?: HeaderFooterText;
+  evenFooter?: HeaderFooterText;
+  pageNumber: PageNumberConfig;
+  /** Own paper setup for this section. Missing means it inherits the page setup. */
+  page?: SectionPageSetup;
+}
+
+export interface HeaderFooterConfig {
+  header: HeaderFooterText;
+  footer: HeaderFooterText;
+  /** Used on the first page when `differentFirst` is on. */
+  firstHeader?: HeaderFooterText;
+  firstFooter?: HeaderFooterText;
+  /** Used on even pages when `differentOddEven` is on. */
+  evenHeader?: HeaderFooterText;
+  evenFooter?: HeaderFooterText;
+  differentFirst: boolean;
+  differentOddEven: boolean;
+  /** Show the main text while the header/footer is edited. */
+  showDocumentText: boolean;
+  /** Distance from the paper top edge to the header, in mm. */
+  headerFromTop: number;
+  /** Distance from the paper bottom edge to the footer, in mm. */
+  footerFromBottom: number;
+  pageNumber: PageNumberConfig;
+  /** Extra sections that change the header/footer from a page onward. */
+  sections?: HeaderFooterSection[];
+}
+
+export const DEFAULT_HEADER_FOOTER: HeaderFooterConfig = {
+  header: { left: "", center: "", right: "" },
+  footer: { left: "", center: "", right: "" },
+  differentFirst: false,
+  differentOddEven: false,
+  showDocumentText: true,
+  headerFromTop: 12.7,
+  footerFromBottom: 12.7,
+  pageNumber: { margin: null, format: "decimal", startAt: 1 },
+};
+
 export interface PageConfig {
   paper: PaperSize;
   orientation: "portrait" | "landscape";
@@ -24,6 +114,7 @@ export interface PageConfig {
   fontFamily: string;
   fontSize: number;
   lineHeight: number;
+  headerFooter?: HeaderFooterConfig;
 }
 
 export interface TextMark {
@@ -174,9 +265,9 @@ export interface DocumentContent {
 }
 
 export const DEFAULT_PAGE: PageConfig = {
-  paper: "A4",
+  paper: "F4",
   orientation: "portrait",
-  margins: { top: 20, right: 20, bottom: 20, left: 25 },
+  margins: { top: 25.4, right: 25.4, bottom: 25.4, left: 25.4 },
   fontFamily: "Times New Roman",
   fontSize: 12,
   lineHeight: 1.5,
@@ -186,6 +277,12 @@ export const PAPER_MM: Record<PaperSize, { width: number; height: number }> = {
   A4: { width: 210, height: 297 },
   F4: { width: 215, height: 330 },
   Letter: { width: 215.9, height: 279.4 },
+};
+
+export const PAPER_LABELS: Record<PaperSize, string> = {
+  A4: "A4 — 21 × 29,7 cm",
+  F4: "F4 — 21,5 × 33 cm",
+  Letter: "Letter — 21,59 × 27,94 cm",
 };
 
 /** A letter source record, flattened for the rendering engine. */

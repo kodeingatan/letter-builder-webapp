@@ -13,9 +13,15 @@ import {
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
-import type { DocumentContent, PageConfig } from "@/lib/documents/types";
+import { DEFAULT_PAGE, type Block, type PageConfig } from "@/lib/documents/types";
 import type { TemplateRecord, TemplateVersion } from "@/lib/entities";
-import { blocksToText } from "@/lib/documents/blocks";
+import {
+  blocksToHtml,
+  blocksToText,
+  componentExpandHtml,
+  componentPreviewHtml,
+} from "@/lib/documents/blocks";
+import { htmlToBlocks } from "@/lib/documents/rich-text-blocks";
 import { formatDateTime, formatRelative } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -26,8 +32,14 @@ import { SearchInput, Tabs, EmptyState } from "@/components/ui/misc";
 import { RightDrawer, DrawerItem, DrawerEmpty } from "@/components/ui/drawer";
 import { useToast } from "@/components/ui/toast";
 import { PageHeader } from "@/components/ui/misc";
-import { DocumentEditor } from "@/components/editor/document-editor";
-import type { ComponentOption, LetterFieldOption, TableOption } from "@/components/editor/types";
+import { RichTextEditor } from "@/components/editor/rich-text-editor";
+import type {
+  ComponentOption,
+  EditorDataTable,
+  EditorConnection,
+  LetterFieldOption,
+  TableOption,
+} from "@/components/editor/types";
 
 interface TemplateListItem {
   id: string;
@@ -39,8 +51,9 @@ interface TemplateListItem {
 interface TemplateWorkspaceProps {
   template: TemplateRecord;
   templates: TemplateListItem[];
-  components: ComponentOption[];
+  components: Array<ComponentOption & { blocks?: Block[] }>;
   tables: TableOption[];
+  dataTables: EditorDataTable[];
   letterFields: LetterFieldOption[];
   canEdit: boolean;
 }
@@ -51,8 +64,7 @@ export function TemplateWorkspace({
   template,
   templates,
   components,
-  tables,
-  letterFields,
+  dataTables,
   canEdit,
 }: TemplateWorkspaceProps) {
   const router = useRouter();
@@ -60,8 +72,54 @@ export function TemplateWorkspace({
 
   const [name, setName] = useState(template.name);
   const [description, setDescription] = useState(template.description);
-  const [content, setContent] = useState<DocumentContent>(template.content);
   const [page, setPage] = useState<PageConfig>(template.page);
+  const [connections, setConnections] = useState<EditorConnection[]>(() => {
+    const saved = template.content.connections ?? [];
+    return saved.map((item) => ({ ...item }));
+  });
+  const componentNames = useMemo(
+    () => Object.fromEntries(components.map((item) => [item.id, item.name])),
+    [components],
+  );
+  const insertableComponents = useMemo(() => {
+    const sources = Object.fromEntries(
+      components.map((item) => [
+        item.id,
+        { name: item.name, blocks: item.blocks ?? [] },
+      ]),
+    );
+    return components.map((item) => ({
+      id: item.id,
+      name: item.name,
+      category: item.category,
+      previewHtml: componentPreviewHtml(item.blocks ?? [], sources),
+      editHtml: componentExpandHtml(item.blocks ?? [], sources),
+    }));
+  }, [components]);
+  const convertBlocks = (
+    blocks: Block[],
+    conns: Array<{ id: string; name: string; tableId: string }> = connections,
+  ) =>
+    blocksToHtml(blocks, componentNames, {
+      resolveSource: (source) => {
+        const table = dataTables.find(
+          (item) => item.id === source || item.slug === source,
+        );
+        return table
+          ? { tableId: table.id, slug: table.slug, tableName: table.name }
+          : undefined;
+      },
+      connectionForSource: (source) => {
+        const table = dataTables.find(
+          (item) => item.id === source || item.slug === source,
+        );
+        return conns.find((item) => item.tableId === table?.id)?.id;
+      },
+    });
+  const [html, setHtml] = useState(() =>
+    convertBlocks(template.content.blocks, template.content.connections ?? []),
+  );
+  const [editorKey, setEditorKey] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -101,11 +159,16 @@ export function TemplateWorkspace({
       : list.sort((a, b) => a.name.localeCompare(b.name));
   }, [templates, query, usage, sort]);
 
-  const markChanged = (next: { content?: DocumentContent; page?: PageConfig }) => {
-    if (next.content) setContent(next.content);
-    if (next.page) setPage(next.page);
-    setDirty(true);
-  };
+  useEffect(() => {
+    setHtml(convertBlocks(template.content.blocks, template.content.connections ?? []));
+    setConnections((template.content.connections ?? []).map((item) => ({ ...item })));
+    setPage(template.page);
+    setName(template.name);
+    setDescription(template.description);
+    setDirty(false);
+    setEditorKey((current) => current + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [template.id]);
 
   const save = async () => {
     setSaving(true);
@@ -116,7 +179,11 @@ export function TemplateWorkspace({
         body: JSON.stringify({
           name: name.trim(),
           description: description.trim(),
-          content,
+          content: {
+            version: 1,
+            blocks: htmlToBlocks(html),
+            ...(connections.length > 0 ? { connections } : {}),
+          },
           page,
           createVersion: true,
         }),
@@ -167,10 +234,19 @@ export function TemplateWorkspace({
       toast.error(payload.error ?? "Gagal memulihkan versi.");
       return;
     }
-    setContent(payload.template.content);
+    setHtml(
+      convertBlocks(
+        payload.template.content.blocks,
+        payload.template.content.connections ?? [],
+      ),
+    );
+    setConnections(
+      (payload.template.content.connections ?? []).map((item) => ({ ...item })),
+    );
     setPage(payload.template.page);
     setName(payload.template.name);
     setDirty(false);
+    setEditorKey((current) => current + 1);
     setVersions(payload.versions ?? versions);
     toast.success(`Versi ${version} dipulihkan`, "Pemulihan dibuat sebagai versi baru.");
     router.refresh();
@@ -211,7 +287,7 @@ export function TemplateWorkspace({
               },
             ],
           },
-          page,
+          page: DEFAULT_PAGE,
         }),
       });
       const payload = (await response.json()) as { template?: TemplateRecord; error?: string };
@@ -300,15 +376,36 @@ export function TemplateWorkspace({
         }
       />
 
-      <DocumentEditor
-        key={template.id}
-        initialValue={content}
-        onChange={(next) => markChanged({ content: next })}
+      <RichTextEditor
+        key={`${template.id}-${editorKey}`}
+        variant="page"
+        className="min-h-0 flex-1"
+        value={html}
+        onChange={(next) => {
+          setHtml(next);
+          setDirty(true);
+        }}
         page={page}
-        onPageChange={(next) => markChanged({ page: next })}
-        components={components}
-        tables={tables}
-        letterFields={letterFields}
+        onPageChange={(next) => {
+          setPage(next);
+          setDirty(true);
+        }}
+        allowLayout
+        documentInfo={{
+          author: "Administrator",
+          fileName: `${name || "Template"}.docx`,
+          filePath: `/app/templates/${template.id}`,
+          title: name || template.name,
+        }}
+        components={insertableComponents}
+        dataTables={dataTables}
+        connections={connections}
+        onConnectionsChange={(next) => {
+          setConnections(next);
+          setDirty(true);
+        }}
+        placeholder="Tulis konten template..."
+        ariaLabel={`Konten ${name}`}
         readOnly={!canEdit}
       />
 

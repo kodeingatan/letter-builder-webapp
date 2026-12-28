@@ -19,11 +19,22 @@ import {
   Trash2,
 } from "lucide-react";
 import type { DocumentContent, RenderContext } from "@/lib/documents/types";
-import type { LetterFieldOption, TableOption } from "@/components/editor/types";
+import type {
+  EditorDataTable,
+  EditorConnection,
+  LetterFieldOption,
+  TableOption,
+} from "@/components/editor/types";
 import type { SuratVersion } from "@/lib/entities";
 import { renderDocument } from "@/lib/documents/engine";
-import { DocumentView } from "@/components/document/document-view";
-import { DocumentEditor } from "@/components/editor/document-editor";
+import {
+  blocksToHtml,
+  componentExpandHtml,
+  componentPreviewHtml,
+} from "@/lib/documents/blocks";
+import { htmlToBlocks } from "@/lib/documents/rich-text-blocks";
+import { PaginatedDocument } from "@/components/document/paginated-document";
+import { RichTextEditor } from "@/components/editor/rich-text-editor";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
@@ -43,12 +54,13 @@ export function SuratWizard({
   versions: initialVersions,
   canAdmin,
   tables,
-  letterFields,
+  dataTables,
 }: {
   workspace: SuratWorkspacePayload;
   versions: SuratVersion[];
   canAdmin: boolean;
   tables: TableOption[];
+  dataTables: EditorDataTable[];
   letterFields: LetterFieldOption[];
 }) {
   const router = useRouter();
@@ -73,6 +85,7 @@ export function SuratWizard({
   const [overrides, setOverrides] = useState<Record<string, DocumentContent | null>>(() =>
     Object.fromEntries(steps.map((step) => [step.id, step.overrideContent])),
   );
+  const [overrideHtml, setOverrideHtml] = useState<Record<string, string>>({});
   const [mode, setMode] = useState<"preview" | "edit">("preview");
   const [status, setStatus] = useState(surat.status);
   const [saveState, setSaveState] = useState<SaveState>("saved");
@@ -113,6 +126,44 @@ export function SuratWizard({
     () => new Map(workspace.components.map((component) => [component.id, component])),
     [workspace.components],
   );
+
+  const componentNames = useMemo(
+    () => Object.fromEntries(workspace.components.map((component) => [component.id, component.name])),
+    [workspace.components],
+  );
+  const insertableComponents = useMemo(() => {
+    const sources = Object.fromEntries(
+      workspace.components.map((component) => [
+        component.id,
+        { name: component.name, blocks: component.content.blocks },
+      ]),
+    );
+    return workspace.components.map((component) => ({
+      id: component.id,
+      name: component.name,
+      category: "",
+      previewHtml: componentPreviewHtml(component.content.blocks, sources),
+      editHtml: componentExpandHtml(component.content.blocks, sources),
+    }));
+  }, [workspace.components]);
+  const contentToEditorHtml = (
+    content: DocumentContent,
+    conns: Array<{ id: string; name: string; tableId: string }> = content.connections ?? [],
+  ) =>
+    blocksToHtml(content.blocks, componentNames, {
+      resolveSource: (source) => {
+        const tableId = source === "active" ? workspace.source.tableId : source;
+        const table = dataTables.find((item) => item.id === tableId || item.slug === source);
+        return table
+          ? { tableId: table.id, slug: table.slug, tableName: table.name }
+          : undefined;
+      },
+      connectionForSource: (source) => {
+        const tableId = source === "active" ? workspace.source.tableId : source;
+        const table = dataTables.find((item) => item.id === tableId || item.slug === source);
+        return conns.find((item) => item.tableId === table?.id)?.id;
+      },
+    });
 
   const blocks = useMemo(
     () =>
@@ -530,8 +581,8 @@ export function SuratWizard({
                 </p>
               </div>
             ) : mode === "edit" && !readOnly ? (
-              <div className="overflow-hidden rounded-[10px] border border-line bg-canvas">
-                <div className="flex items-center justify-between gap-2 border-b border-line bg-amber-50/60 px-3 py-1.5">
+              <div className="flex h-[78vh] min-h-[520px] flex-col overflow-hidden rounded-[10px] border border-line bg-canvas">
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-amber-50/60 px-3 py-1.5">
                   <p className="text-[11px] text-amber-800">
                     Mengubah isi khusus surat ini — template tidak berubah.
                   </p>
@@ -545,24 +596,42 @@ export function SuratWizard({
                     Reset
                   </Button>
                 </div>
-                <DocumentEditor
+                <RichTextEditor
                   key={activeStep.id}
-                  initialValue={activeContent}
-                  onChange={(content) => {
-                    setOverrides((current) => ({ ...current, [activeStep.id]: content }));
+                  variant="page"
+                  className="min-h-0 flex-1"
+                  value={overrideHtml[activeStep.id] ?? contentToEditorHtml(activeContent)}
+                  onChange={(next) => {
+                    setOverrideHtml((current) => ({ ...current, [activeStep.id]: next }));
+                    const connections: EditorConnection[] = activeContent.connections ?? [];
+                    setOverrides((current) => ({
+                      ...current,
+                      [activeStep.id]: {
+                        version: 1,
+                        blocks: htmlToBlocks(next),
+                        ...(connections.length > 0 ? { connections } : {}),
+                      },
+                    }));
                   }}
                   page={activeStep.page}
-                  onPageChange={() => undefined}
-                  components={workspace.components.map((component) => ({
-                    id: component.id,
-                    name: component.name,
-                    category: "",
-                  }))}
-                  tables={tables}
-                  letterFields={letterFields}
-                  activeTableId={workspace.source.tableId}
-                  allowPageSettings={false}
-                  className="min-h-[70vh]"
+                  components={insertableComponents}
+                  dataTables={dataTables}
+                  connections={activeContent.connections ?? []}
+                  onConnectionsChange={(next) => {
+                    setOverrides((current) => {
+                      const existing = current[activeStep.id];
+                      if (!existing) return current;
+                      return {
+                        ...current,
+                        [activeStep.id]: {
+                          ...existing,
+                          connections: next.length > 0 ? next : undefined,
+                        },
+                      };
+                    });
+                  }}
+                  placeholder="Tulis isi surat..."
+                  ariaLabel={`Isi ${activeStep.name}`}
                 />
               </div>
             ) : (
@@ -585,7 +654,7 @@ export function SuratWizard({
                   </div>
                 ) : null}
                 <PreviewPaper page={activeStep.page}>
-                  <DocumentView blocks={blocks} page={activeStep.page} />
+                  <PaginatedDocument blocks={blocks} page={activeStep.page} />
                 </PreviewPaper>
                 <p className="pb-2 text-[10.5px] text-faint">
                   {activeStep.templateName} · {blocks.length} blok dirender
@@ -889,6 +958,11 @@ export function SuratWizard({
         onConfirm={async () => {
           if (!activeStep) return;
           setOverrides((current) => ({ ...current, [activeStep.id]: null }));
+          setOverrideHtml((current) => {
+            const next = { ...current };
+            delete next[activeStep.id];
+            return next;
+          });
           await persist({ stepId: activeStep.id, override: null });
           setResetOverrideOpen(false);
           toast.success("Isi step dikembalikan ke template");

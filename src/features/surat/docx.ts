@@ -18,10 +18,10 @@ import {
   convertMillimetersToTwip,
 } from "docx";
 import type { ResolvedBlock, ResolvedInline, ComponentSource } from "@/lib/documents/engine";
-import { richTextToLines } from "@/lib/documents/blocks";
 import { renderDocument } from "@/lib/documents/engine";
 import { PAPER_MM, type PageConfig } from "@/lib/documents/types";
 import type { SuratWorkspacePayload } from "./server";
+import { richTextHtmlToDocx, type DocxBlock } from "./rich-text-docx";
 
 const ALIGN = {
   left: AlignmentType.LEFT,
@@ -51,101 +51,101 @@ function runs(inlines: ResolvedInline[], page: PageConfig): TextRun[] {
   );
 }
 
-function blockToDocx(block: ResolvedBlock, page: PageConfig): Paragraph | Table {
+function blockToDocx(block: ResolvedBlock, page: PageConfig): DocxBlock[] {
   switch (block.type) {
     case "paragraph":
-      return new Paragraph({
-        children: runs(block.content, page),
-        alignment: block.align ? ALIGN[block.align] : undefined,
-        indent: block.indent ? { left: block.indent * 480 } : undefined,
-        spacing: {
-          before: block.spacing?.before ? block.spacing.before * 15 : undefined,
-          after: block.spacing?.after ? block.spacing.after * 15 : undefined,
-          line: Math.round(page.lineHeight * 240),
-          lineRule: "auto",
-        },
-      });
-    case "heading":
-      return new Paragraph({
-        children: runs(block.content, page),
-        heading: HEADING[block.level],
-        alignment: block.align ? ALIGN[block.align] : undefined,
-        spacing: { before: 160, after: 80 },
-      });
-    case "list":
-      return listParagraphs(block, page)[0] ?? new Paragraph({ children: [] });
-    case "table":
-      return new Table({
-        width: { size: 100, type: WidthType.PERCENTAGE },
-        layout: TableLayoutType.FIXED,
-        borders: {
-          top: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
-          bottom: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
-          left: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
-          right: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
-          insideHorizontal: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
-          insideVertical: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
-        },
-        rows: block.rows.map((row, rowIndex) => {
-          const isHeader = block.header && rowIndex === 0;
-          return new TableRow({
-            tableHeader: isHeader,
-            children: row.map((cell) => {
-              const content = isHeader
-                ? cell.map((inline) => ({ ...inline, marks: { ...inline.marks, bold: true } }))
-                : cell;
-              return new TableCell({
-                children: [
-                  new Paragraph({
-                    children: runs(content, page),
-                    spacing: { line: Math.round(page.lineHeight * 240), lineRule: "auto" },
-                  }),
-                ],
-                shading: isHeader ? { fill: "F2F2F2" } : undefined,
-              });
-            }),
-          });
+      return [
+        new Paragraph({
+          children: runs(block.content, page),
+          alignment: block.align ? ALIGN[block.align] : undefined,
+          indent: block.indent ? { left: block.indent * 480 } : undefined,
+          spacing: {
+            before: block.spacing?.before ? block.spacing.before * 15 : undefined,
+            after: block.spacing?.after ? block.spacing.after * 15 : undefined,
+            line: Math.round(page.lineHeight * 240),
+            lineRule: "auto",
+          },
         }),
-      });
-    case "divider":
-      return new Paragraph({
-        border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: "AAAAAA" } },
-        spacing: { before: 80, after: 160 },
-      });
-    case "spacer":
-      return new Paragraph({
-        children: [new TextRun("")],
-        spacing: { after: Math.round(block.height * 15) },
-      });
-    case "pageBreak":
-      return new Paragraph({ children: [new PageBreak()] });
-    case "richtext": {
-      const lines = richTextToLines(block.html);
-      return new Paragraph({
-        children: lines.map(
-          (line, index) =>
-            new TextRun({
-              text: line,
-              break: index > 0 ? 1 : undefined,
-              font: page.fontFamily,
-              size: Math.round(page.fontSize * 2),
-            }),
-        ),
-        spacing: { line: Math.round(page.lineHeight * 240), lineRule: "auto" },
-      });
-    }
-    case "missingComponent":
-      return new Paragraph({
-        children: [
-          new TextRun({
-            text: `[Component tidak ditemukan: ${block.label}]`,
-            italics: true,
-            color: "9A3412",
+      ];
+    case "heading":
+      return [
+        new Paragraph({
+          children: runs(block.content, page),
+          heading: HEADING[block.level],
+          alignment: block.align ? ALIGN[block.align] : undefined,
+          spacing: { before: 160, after: 80 },
+        }),
+      ];
+    case "list":
+      return listParagraphs(block, page);
+    case "table":
+      return [
+        new Table({
+          width: { size: 100, type: WidthType.PERCENTAGE },
+          layout: TableLayoutType.FIXED,
+          borders: {
+            top: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
+            bottom: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
+            left: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
+            right: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
+            insideHorizontal: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
+            insideVertical: { style: BorderStyle.SINGLE, size: 4, color: "3F3F3F" },
+          },
+          rows: block.rows.map((row, rowIndex) => {
+            const isHeader = block.header && rowIndex === 0;
+            return new TableRow({
+              tableHeader: isHeader,
+              cantSplit: true,
+              children: row.map((cell) => {
+                const content = isHeader
+                  ? cell.map((inline) => ({ ...inline, marks: { ...inline.marks, bold: true } }))
+                  : cell;
+                return new TableCell({
+                  children: [
+                    new Paragraph({
+                      children: runs(content, page),
+                      spacing: { line: Math.round(page.lineHeight * 240), lineRule: "auto" },
+                    }),
+                  ],
+                  shading: isHeader ? { fill: "F2F2F2" } : undefined,
+                });
+              }),
+            });
           }),
-        ],
-      });
+        }),
+      ];
+    case "divider":
+      return [
+        new Paragraph({
+          border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: "AAAAAA" } },
+          spacing: { before: 80, after: 160 },
+        }),
+      ];
+    case "spacer":
+      return [
+        new Paragraph({
+          children: [new TextRun("")],
+          spacing: { after: Math.round(block.height * 15) },
+        }),
+      ];
+    case "pageBreak":
+      return [new Paragraph({ children: [new PageBreak()] })];
+    case "richtext":
+      return richTextHtmlToDocx(block.html, page);
+    case "missingComponent":
+      return [
+        new Paragraph({
+          children: [
+            new TextRun({
+              text: `[Component tidak ditemukan: ${block.label}]`,
+              italics: true,
+              color: "9A3412",
+            }),
+          ],
+        }),
+      ];
     default:
-      return new Paragraph({ children: [] });
+      return [new Paragraph({ children: [] })];
   }
 }
 
@@ -204,11 +204,7 @@ export async function suratToDocx(workspace: SuratWorkspacePayload): Promise<Buf
     });
 
     for (const block of blocks) {
-      if (block.type === "list") {
-        children.push(...listParagraphs(block, step.page));
-      } else {
-        children.push(blockToDocx(block, step.page));
-      }
+      children.push(...blockToDocx(block, step.page));
     }
   });
 

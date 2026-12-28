@@ -217,7 +217,9 @@ export function validatePage(value: unknown): PageConfig {
   };
 
   return {
-    paper: PAPER_SIZES.includes(String(value.paper)) ? (value.paper as PageConfig["paper"]) : "A4",
+    paper: PAPER_SIZES.includes(String(value.paper))
+      ? (value.paper as PageConfig["paper"])
+      : DEFAULT_PAGE.paper,
     orientation: value.orientation === "landscape" ? "landscape" : "portrait",
     margins: {
       top: margin("top", DEFAULT_PAGE.margins.top),

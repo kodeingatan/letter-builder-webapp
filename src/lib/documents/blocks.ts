@@ -174,10 +174,19 @@ export const escapeHtml = (value: string) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
+function escapeAttr(value: string): string {
+  return escapeHtml(value);
+}
+
 function inlineToHtml(nodes: InlineNode[]): string {
   return nodes
     .map((node) => {
-      if (node.type === "expression") return escapeHtml(`{{${node.path}}}`);
+      if (node.type === "expression") {
+        const path = escapeAttr(node.path);
+        return `<span class="rte-variable" data-rte-variable="${path}" data-path="${path}">{{${escapeHtml(
+          node.path,
+        )}}}</span>`;
+      }
       let html = escapeHtml(node.text).replace(/\n/g, "<br>");
       const marks = node.marks;
       if (!marks) return html;
@@ -185,6 +194,10 @@ function inlineToHtml(nodes: InlineNode[]): string {
       if (marks.italic) html = `<em>${html}</em>`;
       if (marks.bold) html = `<strong>${html}</strong>`;
       if (marks.color) html = `<span style="color:${marks.color}">${html}</span>`;
+      if (marks.fontSize) html = `<span style="font-size:${marks.fontSize}pt">${html}</span>`;
+      if (marks.fontFamily) {
+        html = `<span style="font-family:${escapeAttr(marks.fontFamily)}">${html}</span>`;
+      }
       return html;
     })
     .join("");
@@ -193,41 +206,123 @@ function inlineToHtml(nodes: InlineNode[]): string {
 const alignAttr = (align?: string) =>
   align && align !== "left" ? ` style="text-align:${align}"` : "";
 
-/** Converts block documents to rich text HTML for the component editor. */
-export function blocksToHtml(
+export interface BlockHtmlOptions {
+  componentNames?: Record<string, string>;
+  /** Maps a loop/repeat source (table id or "active") to its global table. */
+  resolveSource?: (source: string) => { tableId: string; slug: string; tableName: string } | undefined;
+  /** Connection id for variables inside a loop of a given source. */
+  connectionForSource?: (source: string) => string | undefined;
+}
+
+function loopOpenTag(
+  source: string,
+  attrs: {
+    format?: "table" | "list" | "custom";
+    filter?: Condition[];
+    emptyText?: string;
+    connectionId?: string;
+  },
+  options: BlockHtmlOptions,
+): string {
+  const resolved = options.resolveSource?.(source);
+  const tableId = resolved?.tableId ?? source;
+  const parts: Array<[string, string | null]> = [
+    ["data-rte-loop", "1"],
+    ["class", "rte-loop-block"],
+    ["data-table-id", tableId],
+    ["data-slug", resolved?.slug ?? ""],
+    ["data-table-name", resolved?.tableName ?? ""],
+    ["data-format", attrs.format ?? "custom"],
+    ["data-marker", "bullet"],
+    ["data-filter", attrs.filter && attrs.filter.length > 0 ? JSON.stringify(attrs.filter) : null],
+    ["data-filter-match", "all"],
+    ["data-filter-mode", "include"],
+    ["data-empty", attrs.emptyText ?? null],
+    ["data-connection-id", attrs.connectionId ?? null],
+  ];
+  return parts
+    .filter((entry): entry is [string, string] => Boolean(entry[1]))
+    .map(([name, value]) => `${name}="${escapeAttr(value)}"`)
+    .join(" ");
+}
+
+function loopFormat(blocks: Block[]): "table" | "list" | "custom" {
+  if (blocks.some((block) => block.type === "table")) return "table";
+  if (blocks.some((block) => block.type === "list")) return "list";
+  return "custom";
+}
+
+function blocksToHtmlInternal(
   blocks: Block[],
-  componentNames: Record<string, string> = {},
+  options: BlockHtmlOptions,
+  componentNames: Record<string, string>,
 ): string {
   return blocks
     .map((block): string => {
       switch (block.type) {
         case "paragraph":
-          return `<p${alignAttr(block.align)}>${inlineToHtml(block.content)}</p>`;
+          return `<p${alignAttr(block.align)}>${inlineToHtml(block.content) || "<br>"}</p>`;
         case "heading":
           return `<h${block.level}${alignAttr(block.align)}>${inlineToHtml(block.content)}</h${block.level}>`;
         case "list": {
           const tag = block.ordered ? "ol" : "ul";
-          return `<${tag}>${block.items.map((item) => `<li>${inlineToHtml(item)}</li>`).join("")}</${tag}>`;
+          return `<${tag}>${block.items
+            .map((item) => `<li><p>${inlineToHtml(item) || "<br>"}</p></li>`)
+            .join("")}</${tag}>`;
         }
         case "table": {
           const rows = block.rows
             .map((row, rowIndex) => {
               const cellTag = block.header && rowIndex === 0 ? "th" : "td";
-              return `<tr>${row.map((cell) => `<${cellTag}><p>${inlineToHtml(cell)}</p></${cellTag}>`).join("")}</tr>`;
+              return `<tr>${row
+                .map((cell) => `<${cellTag}><p>${inlineToHtml(cell) || "<br>"}</p></${cellTag}>`)
+                .join("")}</tr>`;
             })
             .join("");
-          return `<table><tbody>${rows}</tbody></table>`;
+          const tableHtml = `<table><tbody>${rows}</tbody></table>`;
+          if (block.repeat) {
+            const connectionId = options.connectionForSource?.(block.repeat.source);
+            return `<div ${loopOpenTag(
+              block.repeat.source,
+              { format: "table", filter: block.repeat.filter, connectionId },
+              options,
+            )}>${tableHtml}</div>`;
+          }
+          return tableHtml;
         }
         case "divider":
-        case "pageBreak":
           return "<hr>";
+        case "pageBreak":
+          return '<div class="rte-page-break" data-rte-page-break="1"></div>';
+        case "spacer": {
+          const count = Math.max(1, Math.round((block.height || 12) / 20));
+          return Array.from({ length: count }, () => "<p><br></p>").join("");
+        }
         case "componentRef": {
           const name = componentNames[block.componentId] ?? block.note ?? block.componentId;
-          return `<div data-component-id="${escapeHtml(block.componentId)}" data-component-name="${escapeHtml(name)}"></div>`;
+          return `<div data-component-id="${escapeAttr(block.componentId)}" data-component-name="${escapeAttr(name)}"></div>`;
         }
-        case "loop":
-        case "conditional":
-          return blocksToHtml(block.blocks, componentNames);
+        case "loop": {
+          const inner = blocksToHtmlInternal(block.blocks, options, componentNames) || "<p><br></p>";
+          const connectionId = options.connectionForSource?.(block.source);
+          return `<div ${loopOpenTag(
+            block.source,
+            {
+              format: loopFormat(block.blocks),
+              filter: block.filter,
+              emptyText: block.emptyText,
+              connectionId,
+            },
+            options,
+          )}>${inner}</div>`;
+        }
+        case "conditional": {
+          const thenHtml = blocksToHtmlInternal(block.blocks, options, componentNames) || "<p><br></p>";
+          const elseHtml = blocksToHtmlInternal(block.elseBlocks, options, componentNames) || "<p><br></p>";
+          return `<div data-rte-condition="1" data-match="${block.match}" data-conditions="${escapeAttr(
+            JSON.stringify(block.conditions),
+          )}"${block.label ? ` data-label="${escapeAttr(block.label)}"` : ""}><div data-rte-branch="then">${thenHtml}</div><div data-rte-branch="else">${elseHtml}</div></div>`;
+        }
         case "richtext":
           return block.html;
         default:
@@ -236,6 +331,15 @@ export function blocksToHtml(
     })
     .filter(Boolean)
     .join("");
+}
+
+/** Converts block documents to rich text HTML for the component editor. */
+export function blocksToHtml(
+  blocks: Block[],
+  componentNames: Record<string, string> = {},
+  options: BlockHtmlOptions = {},
+): string {
+  return blocksToHtmlInternal(blocks, { ...options, componentNames }, componentNames);
 }
 
 /**

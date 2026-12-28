@@ -300,11 +300,17 @@ const EXPRESSION_TAG = /\{\{\s*([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*)\s*\}\}/g;
 /** Replaces `{{path}}` variables inside rich text HTML; tags stay untouched. */
 function resolveVariables(html: string, context: RenderContext, scopes: Scope[]): string {
   if (!html.includes("{{")) return html;
-  return html.replace(EXPRESSION_TAG, (_match, path: string) => {
+  const replaced = html.replace(EXPRESSION_TAG, (_match, path: string) => {
     const value = resolvePath(path, context, scopes);
     if (value === undefined) return "—";
     return escapeHtml(formatPrimitive(value));
   });
+  if (!replaced.includes("data-rte-variable")) return replaced;
+  // Editor variable chips wrap `{{path}}` in a span; keep only the resolved value.
+  return replaced.replace(
+    /<span[^>]*data-rte-variable[^>]*>([\s\S]*?)<\/span>/gi,
+    "$1",
+  );
 }
 
 /** Decodes the HTML entities a serializer writes inside attribute values. */
@@ -363,16 +369,52 @@ function parseRichTextLoop(tag: string): RichTextLoop {
  * are expanded per data row of their table, so a component can list or table
  * all rows from one formatted block.
  */
+function parseRichTextCondition(tag: string): { conditions: Condition[]; match: "all" | "any" } {
+  return {
+    conditions: parseLoopFilter(readAttr(tag, "data-conditions") || null),
+    match: readAttr(tag, "data-match") === "any" ? "any" : "all",
+  };
+}
+
+/** Extracts the `then` and `else` branch HTML inside a conditional wrapper. */
+function extractConditionalBranches(inner: string): { then: string; else: string } {
+  const branches: { then: string; else: string } = { then: "", else: "" };
+  let cursor = 0;
+  while (cursor < inner.length) {
+    const divTag = /<\/?div\b[^>]*>/gi;
+    divTag.lastIndex = cursor;
+    const match = divTag.exec(inner);
+    if (!match) break;
+    if (match[0].startsWith("</")) {
+      cursor = match.index + match[0].length;
+      continue;
+    }
+    const tag = match[0];
+    const roleMatch = /\bdata-rte-branch\s*=\s*["'](then|else)["']/i.exec(tag);
+    const openEnd = match.index + tag.length;
+    const close = findLoopClose(inner, openEnd, /<\/?div\b[^>]*>/gi);
+    if (!close) break;
+    if (roleMatch) {
+      const role = roleMatch[1].toLowerCase() as "then" | "else";
+      if (!branches[role]) branches[role] = inner.slice(openEnd, close.start);
+    }
+    cursor = close.end;
+  }
+  return branches;
+}
+
 function resolveRichText(
   html: string,
   context: RenderContext,
   scopes: Scope[],
   depth = 0,
 ): string {
-  if (!html.includes("data-rte-loop")) return resolveVariables(html, context, scopes);
+  if (!html.includes("data-rte-loop") && !html.includes("data-rte-condition")) {
+    return resolveVariables(html, context, scopes);
+  }
   if (depth > MAX_DEPTH) return resolveVariables(html, context, scopes);
 
-  const openTag = /<div\b[^>]*\bdata-rte-loop\b[^>]*>/i;
+  const openTag = /<div\b[^>]*\b(?:data-rte-loop|data-rte-condition)\b[^>]*>/i;
   const divTag = /<\/?div\b[^>]*>/gi;
   let result = "";
   let rest = html;
@@ -390,15 +432,18 @@ function resolveRichText(
       break;
     }
     result += resolveVariables(rest.slice(0, open.index), context, scopes);
-    const loop = parseRichTextLoop(open[0]);
-    const loopHtml = renderRichTextLoop(
-      loop,
-      rest.slice(openEnd, close.start),
-      context,
-      scopes,
-      depth,
-    );
-    result = mergeHeaderTable(result, loopHtml);
+    const inner = rest.slice(openEnd, close.start);
+    if (/\bdata-rte-condition\b/i.test(open[0])) {
+      const condition = parseRichTextCondition(open[0]);
+      const branches = extractConditionalBranches(inner);
+      const matched = evaluateConditions(condition.conditions, condition.match, context, scopes);
+      const chosen = matched ? branches.then : branches.else;
+      result += chosen ? resolveRichText(chosen, context, scopes, depth + 1) : "";
+    } else {
+      const loop = parseRichTextLoop(open[0]);
+      const loopHtml = renderRichTextLoop(loop, inner, context, scopes, depth);
+      result = mergeHeaderTable(result, loopHtml);
+    }
     rest = rest.slice(close.end);
   }
   return result;
