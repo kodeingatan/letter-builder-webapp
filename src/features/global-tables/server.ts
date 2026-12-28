@@ -35,11 +35,19 @@ import {
   findRelationConfigReferences,
   findRelationTableReferences,
   getRelationConfig,
+  getRelationSourcesForTable,
   isRelationType,
   normalizeRelationInput,
   validateRelationConfig,
   validateRelationRecordValue,
 } from "./relations";
+import { relationDisplayText } from "./relation-helpers";
+import {
+  buildExcelWorkbook,
+  safeExportFileName,
+  type ExportSheet,
+  type ImportedTableSheet,
+} from "./excel";
 
 type TableInput = z.infer<typeof tableInputSchema>;
 type FieldInput = z.infer<typeof fieldInputSchema>;
@@ -160,6 +168,192 @@ export function createTable(input: TableInput): GlobalTable {
   return mapTable(table as Record<string, unknown>);
 }
 
+export interface ImportedTableSummary {
+  id: string;
+  name: string;
+  sheetName: string;
+  fieldCount: number;
+  recordCount: number;
+}
+
+export function importTablesFromSheets(
+  sheets: ImportedTableSheet[],
+  sourceFileName: string,
+): ImportedTableSummary[] {
+  if (sheets.length === 0) {
+    throw new ApiError(422, "Tidak ada data yang dapat diimpor dari Excel.");
+  }
+
+  const db = getDb();
+  const now = nowIso();
+  const source = (sourceFileName || "file Excel").trim() || "file Excel";
+  const imported: ImportedTableSummary[] = [];
+  const insertTable = db.prepare(
+    "INSERT INTO global_tables (id, name, slug, description, icon, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  );
+  const insertField = db.prepare(
+    "INSERT INTO global_fields (id, table_id, name, label, type, options, required, position, group_id, config) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  const insertRecord = db.prepare(
+    "INSERT INTO global_records (id, table_id, data, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+  );
+
+  db.transaction(() => {
+    for (const sheet of sheets) {
+      if (sheet.fields.length === 0) {
+        throw new ApiError(422, `Sheet "${sheet.sheetName}" tidak memiliki kolom yang dapat diimpor.`);
+      }
+      const tableId = createId("tbl");
+      const name = sheet.tableName.trim().slice(0, 60) || "Tabel Impor";
+      const description = `Diimpor dari ${source} · sheet ${sheet.sheetName}`.slice(0, 240);
+      insertTable.run(tableId, name, uniqueSlug(name), description, "table", now, now);
+
+      const fields: GlobalField[] = sheet.fields.map((field, index) => ({
+        id: createId("fld"),
+        tableId,
+        name: field.name,
+        label: field.label,
+        type: field.type,
+        options: [],
+        required: false,
+        position: index,
+        groupId: null,
+        config: { code: "", relations: [], description: "" },
+      }));
+      for (const field of fields) {
+        insertField.run(
+          field.id,
+          tableId,
+          field.name,
+          field.label,
+          field.type,
+          JSON.stringify(field.options),
+          0,
+          field.position,
+          null,
+          JSON.stringify(field.config),
+        );
+      }
+
+      sheet.records.forEach((record, index) => {
+        const data = validateRecordData(fields, record);
+        insertRecord.run(
+          createId("rec"),
+          tableId,
+          JSON.stringify(data),
+          index,
+          now,
+          now,
+        );
+      });
+
+      imported.push({
+        id: tableId,
+        name,
+        sheetName: sheet.sheetName,
+        fieldCount: fields.length,
+        recordCount: sheet.records.length,
+      });
+    }
+  })();
+
+  return imported;
+}
+
+function exportDateValue(value: string): Date | string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  if (!match) return value;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  if (
+    date.getUTCFullYear() !== Number(match[1]) ||
+    date.getUTCMonth() !== Number(match[2]) - 1 ||
+    date.getUTCDate() !== Number(match[3])
+  ) {
+    return value;
+  }
+  return date;
+}
+
+function stripRichText(html: string): string {
+  return html
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, "\n")
+    .replace(/<li[^>]*>/gi, "• ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function exportFieldValue(
+  field: GlobalField,
+  raw: FieldValue | undefined,
+  relationSources: ReturnType<typeof getRelationSourcesForTable>,
+): string | number | boolean | Date | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (isRelationType(field.type)) {
+    const text = relationDisplayText(field, raw, relationSources);
+    return text || null;
+  }
+  if (Array.isArray(raw)) return raw.join(", ");
+  if (field.type === "rich_text") return stripRichText(String(raw)) || null;
+  if (field.type === "date") return exportDateValue(String(raw));
+  if (typeof raw === "number" || typeof raw === "boolean") return raw;
+  return String(raw);
+}
+
+export interface ExportedTablesWorkbook {
+  buffer: Buffer;
+  filename: string;
+  sheetCount: number;
+}
+
+export function exportTablesWorkbook(rawIds: string[]): ExportedTablesWorkbook {
+  const ids = uniqueIds(rawIds);
+  if (ids.length === 0) {
+    throw new ApiError(422, "Pilih minimal satu tabel untuk diekspor.");
+  }
+  const db = getDb();
+  const placeholders = ids.map(() => "?").join(",");
+  const found = db
+    .prepare(`SELECT id, name FROM global_tables WHERE id IN (${placeholders})`)
+    .all(...ids) as Array<{ id: string; name: string }>;
+  if (found.length !== ids.length) {
+    throw new ApiError(404, "Sebagian tabel tidak ditemukan.");
+  }
+  const names = new Map(found.map((table) => [table.id, table.name]));
+
+  const sheets: ExportSheet[] = ids.map((id) => {
+    const result = getTable(id);
+    if (!result) throw new ApiError(404, "Tabel tidak ditemukan.");
+    const relationSources = getRelationSourcesForTable(id);
+    return {
+      name: result.table.name,
+      headers: result.fields.map(
+        (field, index) => field.label?.trim() || field.name || `Kolom ${index + 1}`,
+      ),
+      rows: result.records.map((record) =>
+        result.fields.map((field) =>
+          exportFieldValue(field, record.data[field.name], relationSources),
+        ),
+      ),
+    };
+  });
+
+  const buffer = buildExcelWorkbook(sheets);
+  const filename =
+    ids.length === 1
+      ? `${safeExportFileName(names.get(ids[0]) ?? "tabel")}.xlsx`
+      : `global-tables-${new Date().toISOString().slice(0, 10)}.xlsx`;
+  return { buffer, filename, sheetCount: sheets.length };
+}
+
 export function updateTable(tableId: string, input: TableInput): GlobalTable {
   const db = getDb();
   const existing = db.prepare("SELECT id FROM global_tables WHERE id = ?").get(tableId);
@@ -264,6 +458,45 @@ export function deleteTable(tableId: string): void {
     );
   }
   db.prepare("DELETE FROM global_tables WHERE id = ?").run(tableId);
+}
+
+export function deleteTablesMany(rawIds: string[]): { count: number } {
+  const ids = uniqueIds(rawIds);
+  if (ids.length === 0) {
+    throw new ApiError(422, "Pilih minimal satu tabel untuk dihapus.");
+  }
+
+  const db = getDb();
+  const placeholders = ids.map(() => "?").join(",");
+  const found = db
+    .prepare(`SELECT id, name FROM global_tables WHERE id IN (${placeholders})`)
+    .all(...ids) as Array<{ id: string; name: string }>;
+  if (found.length !== ids.length) {
+    throw new ApiError(404, "Sebagian tabel tidak ditemukan.");
+  }
+
+  const blocked = found
+    .map((table) => ({
+      id: table.id,
+      name: table.name,
+      dependencies: getTableDependencies(table.id),
+    }))
+    .filter((table) => table.dependencies.length > 0);
+  if (blocked.length > 0) {
+    throw new ApiError(
+      409,
+      `Tabel berikut masih dipakai: ${blocked
+        .map((table) => `"${table.name}"`)
+        .join(", ")}. Lepaskan referensi terlebih dahulu.`,
+      { tables: blocked },
+    );
+  }
+
+  const remove = db.prepare("DELETE FROM global_tables WHERE id = ?");
+  db.transaction(() => {
+    for (const id of ids) remove.run(id);
+  })();
+  return { count: ids.length };
 }
 
 export function createField(tableId: string, input: FieldInput): GlobalField {

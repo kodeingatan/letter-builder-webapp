@@ -101,3 +101,11 @@ export const bulkRecordActionSchema = z.object({
 export const operationPreviewSchema = z.object({
   data: z.record(z.string(), recordValueSchema),
 });
+
+export const tableIdsSchema = z.object({
+  ids: z.array(z.string().trim().min(1)).min(1, "Pilih minimal satu tabel.").max(100),
+});
+
+export const tableExportSchema = z.object({
+  tableIds: z.array(z.string().trim().min(1)).min(1, "Pilih minimal satu tabel.").max(100),
+});
