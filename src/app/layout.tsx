@@ -31,6 +31,14 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="id" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "(function(){var r=function(){document.querySelectorAll('[bis_skin_checked]').forEach(function(e){e.removeAttribute('bis_skin_checked')})};r();document.addEventListener('DOMContentLoaded',r);new MutationObserver(r).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['bis_skin_checked']})})();",
+          }}
+        />
+      </head>
       <body suppressHydrationWarning>
         <ToastProvider>{children}</ToastProvider>
       </body>

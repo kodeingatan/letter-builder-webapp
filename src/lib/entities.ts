@@ -86,6 +86,7 @@ export interface GlobalRecord {
   id: string;
   tableId: string;
   data: Record<string, FieldValue>;
+  operationOverrides: Record<string, string>;
   position: number;
   createdAt: string;
   updatedAt: string;
@@ -311,10 +312,19 @@ export function mapField(row: Record<string, unknown>): GlobalField {
 }
 
 export function mapGlobalRecord(row: Record<string, unknown>): GlobalRecord {
+  const rawOverrides = parseJson<Record<string, unknown>>(
+    row.operation_overrides as string,
+    {},
+  );
+  const operationOverrides: Record<string, string> = {};
+  for (const [key, value] of Object.entries(rawOverrides ?? {})) {
+    if (typeof value === "string") operationOverrides[key] = value;
+  }
   return {
     id: String(row.id),
     tableId: String(row.table_id),
     data: parseJson<Record<string, FieldValue>>(row.data as string, {}),
+    operationOverrides,
     position: Number(row.position),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),

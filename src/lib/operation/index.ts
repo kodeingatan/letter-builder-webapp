@@ -1,5 +1,9 @@
 export type OperationPrimitive = string | number | boolean | null;
-export type OperationRecordData = Record<string, OperationPrimitive>;
+export type OperationScalar = OperationPrimitive;
+export interface OperationRecordData {
+  [key: string]: OperationValue | undefined;
+}
+export type OperationValue = OperationScalar | OperationValue[] | OperationRecordData;
 
 export type OperationErrorKind = "syntax" | "config" | "runtime";
 
@@ -163,6 +167,7 @@ type ExprNode =
   | { kind: "literal"; value: OperationPrimitive }
   | { kind: "variable"; name: string }
   | { kind: "member"; object: ExprNode; property: string }
+  | { kind: "index"; object: ExprNode; index: ExprNode }
   | { kind: "call"; name: string; args: ExprNode[] }
   | { kind: "unary"; operator: "!" | "-" | "+"; argument: ExprNode }
   | { kind: "binary"; operator: string; left: ExprNode; right: ExprNode }
@@ -294,7 +299,7 @@ function tokenize(source: string): Token[] {
       continue;
     }
 
-    if ("()+-*/%!<>,.?:;".includes(char)) {
+    if ("()+-*/%!<>,.?:;[]".includes(char)) {
       if (char === "=") {
         throw syntaxError(`"${char}" tidak didukung.`);
       }
@@ -477,17 +482,28 @@ class Parser {
 
   private parsePostfix(): ExprNode {
     let node = this.parsePrimary();
-    while (this.isPunct(".")) {
-      this.advance();
-      const token = this.peek();
-      if (token.type !== "identifier") {
-        throw syntaxError(`nama properti tidak valid pada posisi ${token.position + 1}.`);
+    while (true) {
+      if (this.isPunct(".")) {
+        this.advance();
+        const token = this.peek();
+        if (token.type !== "identifier") {
+          throw syntaxError(`nama properti tidak valid pada posisi ${token.position + 1}.`);
+        }
+        this.advance();
+        if (isBlockedOperationName(token.value)) {
+          throw syntaxError(`properti "${token.value}" tidak diizinkan.`);
+        }
+        node = this.node({ kind: "member", object: node, property: token.value });
+        continue;
       }
-      this.advance();
-      if (isBlockedOperationName(token.value)) {
-        throw syntaxError(`properti "${token.value}" tidak diizinkan.`);
+      if (this.isPunct("[")) {
+        this.advance();
+        const index = this.withDepth(() => this.parseExpression());
+        this.expectPunct("]");
+        node = this.node({ kind: "index", object: node, index });
+        continue;
       }
-      node = this.node({ kind: "member", object: node, property: token.value });
+      break;
     }
     if (this.isPunct("(")) {
       throw syntaxError("hanya fungsi bawaan yang dapat dipanggil.");
@@ -643,6 +659,10 @@ function collectReferences(ast: ExprNode): OperationReferences {
         }
         walk(node.object);
         return;
+      case "index":
+        walk(node.object);
+        walk(node.index);
+        return;
       case "call":
         node.args.forEach(walk);
         if (node.name === "lookup") {
@@ -696,14 +716,36 @@ class SafeRecord {
   }
 }
 
+class SafeArray {
+  readonly items: Value[];
+
+  constructor(items: Value[]) {
+    this.items = items;
+  }
+}
+
 interface RelationNamespace {
   kind: "relations";
 }
 
-type Value = OperationPrimitive | SafeRecord | RelationNamespace;
+type Value = OperationPrimitive | SafeRecord | SafeArray | RelationNamespace;
+
+function wrapValue(raw: OperationValue | undefined): Value {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "string" || typeof raw === "number" || typeof raw === "boolean") {
+    return raw;
+  }
+  if (Array.isArray(raw)) {
+    return new SafeArray(raw.map((item) => wrapValue(item)));
+  }
+  if (typeof raw === "object") {
+    return wrapRecordData(raw as OperationRecordData) ?? new SafeRecord(new Map());
+  }
+  return null;
+}
 
 function wrapRecordData(
-  data: Record<string, OperationPrimitive | undefined> | null | undefined,
+  data: OperationRecordData | null | undefined,
 ): SafeRecord | null {
   if (!data || typeof data !== "object") return null;
   const fields = new Map<string, Value>();
@@ -711,27 +753,13 @@ function wrapRecordData(
     if (isBlockedOperationName(key)) continue;
     const raw = data[key];
     if (raw === undefined) continue;
-    fields.set(
-      key,
-      raw === null
-        ? null
-        : typeof raw === "boolean" || typeof raw === "number" || typeof raw === "string"
-          ? raw
-          : null,
-    );
+    fields.set(key, wrapValue(raw));
   }
   return new SafeRecord(fields);
 }
 
-function wrapLookupResult(value: unknown): Value {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-    return value;
-  }
-  if (typeof value === "object") {
-    return wrapRecordData(value as OperationRecordData) ?? null;
-  }
-  return null;
+function wrapLookupResult(value: OperationValue | null | undefined): Value {
+  return wrapValue(value ?? null);
 }
 
 function toPlainValue(value: Value): unknown {
@@ -742,16 +770,30 @@ function toPlainValue(value: Value): unknown {
     }
     return result;
   }
+  if (value instanceof SafeArray) {
+    return value.items.map((item) => toPlainValue(item));
+  }
   if (typeof value === "object" && value !== null) return null;
   return value;
 }
 
 function toJsonText(value: Value): string {
-  return JSON.stringify(toPlainValue(value));
+  return JSON.stringify(toPlainValue(value)) ?? "null";
+}
+
+function isContainerValue(value: Value): boolean {
+  return value instanceof SafeRecord || value instanceof SafeArray;
 }
 
 function toText(value: Value): string {
   if (value === null) return "";
+  if (value instanceof SafeArray) {
+    if (value.items.every((item) => !(item instanceof SafeRecord))) {
+      const parts = value.items.map((item) => toText(item)).filter((text) => text !== "");
+      if (value.items.every((item) => !(item instanceof SafeArray))) return parts.join(", ");
+    }
+    return toJsonText(value);
+  }
   if (value instanceof SafeRecord) return toJsonText(value);
   if (typeof value === "object") return "";
   if (typeof value === "boolean") return value ? "true" : "false";
@@ -764,7 +806,7 @@ function toText(value: Value): string {
 
 function toNumber(value: Value, context: string): number {
   if (value === null) return 0;
-  if (value instanceof SafeRecord || typeof value === "object") {
+  if (isContainerValue(value) || typeof value === "object") {
     throw new OperationError("runtime", `${context} membutuhkan nilai angka.`);
   }
   if (typeof value === "boolean") return value ? 1 : 0;
@@ -784,6 +826,7 @@ function toNumber(value: Value, context: string): number {
 function isTruthy(value: Value): boolean {
   if (value === null) return false;
   if (value instanceof SafeRecord) return true;
+  if (value instanceof SafeArray) return value.items.length > 0;
   if (typeof value === "object") return true;
   if (typeof value === "boolean") return value;
   if (typeof value === "number") return value !== 0 && !Number.isNaN(value);
@@ -792,6 +835,11 @@ function isTruthy(value: Value): boolean {
 
 function looseEquals(left: Value, right: Value): boolean {
   if (left === null || right === null) return left === right;
+  if (left instanceof SafeArray || right instanceof SafeArray) {
+    if (!(left instanceof SafeArray) || !(right instanceof SafeArray)) return false;
+    if (left.items.length !== right.items.length) return false;
+    return left.items.every((item, index) => looseEquals(item, right.items[index]));
+  }
   if (left instanceof SafeRecord || right instanceof SafeRecord) return left === right;
   if (typeof left === "object" || typeof right === "object") return false;
   if (typeof left === "boolean" && typeof right === "boolean") return left === right;
@@ -819,6 +867,11 @@ function looseEquals(left: Value, right: Value): boolean {
 
 function strictEquals(left: Value, right: Value): boolean {
   if (left === null || right === null) return left === right;
+  if (left instanceof SafeArray || right instanceof SafeArray) {
+    if (!(left instanceof SafeArray) || !(right instanceof SafeArray)) return false;
+    if (left.items.length !== right.items.length) return false;
+    return left.items.every((item, index) => strictEquals(item, right.items[index]));
+  }
   if (left instanceof SafeRecord || right instanceof SafeRecord) return left === right;
   if (typeof left === "object" || typeof right === "object") return false;
   return typeof left === typeof right && left === right;
@@ -827,6 +880,9 @@ function strictEquals(left: Value, right: Value): boolean {
 function relational(left: Value, right: Value, operator: string): boolean {
   if (left instanceof SafeRecord || right instanceof SafeRecord) {
     throw new OperationError("runtime", "Objek tidak dapat dibandingkan dengan operator ini.");
+  }
+  if (left instanceof SafeArray || right instanceof SafeArray) {
+    throw new OperationError("runtime", "Array tidak dapat dibandingkan dengan operator ini.");
   }
   if (typeof left === "object" || typeof right === "object") {
     throw new OperationError("runtime", "Nilai relasi tidak dapat dibandingkan dengan operator ini.");
@@ -867,9 +923,9 @@ export interface OperationLookupCall {
 }
 
 export interface OperationEvalContext {
-  data: Record<string, OperationPrimitive | undefined>;
+  data: Record<string, OperationValue | undefined>;
   resolveRelation?: (alias: string) => OperationRecordData | null;
-  lookup?: (call: OperationLookupCall) => OperationPrimitive | OperationRecordData | null;
+  lookup?: (call: OperationLookupCall) => OperationValue | null;
 }
 
 interface EvalState {
@@ -901,29 +957,74 @@ function evaluateNode(node: ExprNode, context: OperationEvalContext, state: Eval
       if (value === undefined) {
         throw new OperationError("runtime", `Field "${node.name}" tidak tersedia pada baris ini.`);
       }
-      return value;
+      return wrapValue(value);
     }
 
     case "member": {
       const object = evaluateNode(node.object, context, state);
+      function readMember(target: Value, property: string): Value {
+        if (target === null) return null;
+        if (target instanceof SafeRecord) {
+          return target.fields.has(property) ? target.fields.get(property) ?? null : null;
+        }
+        if (target instanceof SafeArray) {
+          if (property === "length") return target.items.length;
+          return new SafeArray(
+            target.items.map((item) => {
+              if (item === null) return null;
+              if (item instanceof SafeRecord) {
+                return item.fields.has(property) ? item.fields.get(property) ?? null : null;
+              }
+              if (item instanceof SafeArray) return readMember(item, property);
+              throw new OperationError(
+                "runtime",
+                `Properti "${property}" hanya dapat diakses pada record atau relasi.`,
+              );
+            }),
+          );
+        }
+        if (typeof target === "object" && "kind" in target && target.kind === "relations") {
+          if (isBlockedOperationName(property)) {
+            throw new OperationError("runtime", `Nama relasi "${property}" tidak diizinkan.`);
+          }
+          if (!context.resolveRelation) {
+            throw new OperationError("runtime", `Relasi "${property}" tidak dikonfigurasi.`);
+          }
+          const related = context.resolveRelation(property);
+          return related === null ? null : wrapRecordData(related) ?? new SafeRecord(new Map());
+        }
+        throw new OperationError(
+          "runtime",
+          `Properti "${property}" hanya dapat diakses pada record atau relasi.`,
+        );
+      }
+      return readMember(object, node.property);
+    }
+
+    case "index": {
+      const object = evaluateNode(node.object, context, state);
+      const index = evaluateNode(node.index, context, state);
       if (object === null) return null;
+      if (object instanceof SafeArray) {
+        const numeric = toNumber(index, "indeks array");
+        if (!Number.isInteger(numeric) || numeric < 0 || numeric >= object.items.length) {
+          return null;
+        }
+        return object.items[numeric] ?? null;
+      }
       if (object instanceof SafeRecord) {
-        return object.fields.has(node.property) ? object.fields.get(node.property) ?? null : null;
+        if (typeof index !== "string") {
+          throw new OperationError("runtime", "Indeks objek harus berupa teks.");
+        }
+        if (isBlockedOperationName(index)) {
+          throw new OperationError("runtime", `Properti "${index}" tidak diizinkan.`);
+        }
+        return object.fields.has(index) ? object.fields.get(index) ?? null : null;
       }
       if (typeof object === "object" && "kind" in object && object.kind === "relations") {
-        if (isBlockedOperationName(node.property)) {
-          throw new OperationError("runtime", `Nama relasi "${node.property}" tidak diizinkan.`);
-        }
-        if (!context.resolveRelation) {
-          throw new OperationError("runtime", `Relasi "${node.property}" tidak dikonfigurasi.`);
-        }
-        const related = context.resolveRelation(node.property);
-        return related === null ? null : wrapRecordData(related);
+        throw new OperationError("runtime", "Gunakan titik untuk mengakses relasi.");
       }
-      throw new OperationError(
-        "runtime",
-        `Properti "${node.property}" hanya dapat diakses pada record atau relasi.`,
-      );
+      throw new OperationError("runtime", "Nilai tidak dapat diindeks.");
     }
 
     case "call": {
@@ -1057,7 +1158,7 @@ function evaluateCall(
         throw new OperationError("runtime", "Argumen lookup() tidak boleh kosong.");
       }
       const keyValue = args[2];
-      if (typeof keyValue === "object" && keyValue !== null) {
+      if (isContainerValue(keyValue) || (typeof keyValue === "object" && keyValue !== null)) {
         throw new OperationError("runtime", "Nilai kunci lookup() harus berupa teks atau angka.");
       }
       const primitiveKey: OperationPrimitive =
@@ -1091,8 +1192,8 @@ function finalizeResult(value: Value): string | number {
     return value;
   }
   if (typeof value === "boolean") return value ? "true" : "false";
-  if (value instanceof SafeRecord) {
-    const text = toJsonText(value);
+  if (value instanceof SafeRecord || value instanceof SafeArray) {
+    const text = value instanceof SafeArray ? toText(value) : toJsonText(value);
     if (text.length > OPERATION_LIMITS.maxStringLength) {
       throw new OperationError("runtime", "Hasil objek operasi terlalu panjang.");
     }

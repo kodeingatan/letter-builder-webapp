@@ -17,7 +17,14 @@ import {
   type CompiledOperation,
   type OperationEvalContext,
   type OperationPrimitive,
+  type OperationRecordData,
 } from "@/lib/operation";
+import {
+  fieldRelationConfig,
+  INTERNAL_RELATION_ID_FIELD,
+  isRelationFieldType,
+  relationValuesOf,
+} from "./relation-helpers";
 
 interface LoadedTable {
   id: string;
@@ -38,11 +45,17 @@ interface OperationRelationTarget {
   tableId: string;
 }
 
+interface OperationAutoRelationTarget {
+  field: GlobalField;
+  tableId: string;
+}
+
 interface OperationPlan {
   field: GlobalField;
   tableId: string;
   compiled: CompiledOperation;
   relationTargets: OperationRelationTarget[];
+  autoRelationTargets: OperationAutoRelationTarget[];
   lookupTargets: OperationLookupTarget[];
   dependencyTableIds: Set<string>;
 }
@@ -113,13 +126,27 @@ function normalizePrimitive(raw: unknown): OperationPrimitive {
   }
 }
 
-function normalizeRecordData(raw: Record<string, unknown>): Record<string, OperationPrimitive> {
-  const data: Record<string, OperationPrimitive> = {};
-  for (const key of Object.keys(raw)) {
-    if (isBlockedOperationName(key)) continue;
-    data[key] = normalizePrimitive(raw[key]);
+function parseRecordOperationOverrides(raw: unknown): Record<string, string> {
+  if (typeof raw !== "string" || !raw) return {};
+  const parsed = parseJson<Record<string, unknown>>(raw, {});
+  const overrides: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed ?? {})) {
+    if (typeof value === "string" && value.trim()) overrides[key] = value;
   }
-  return data;
+  return overrides;
+}
+
+function planWithRecordOverride(
+  tables: Map<string, LoadedTable>,
+  plan: OperationPlan,
+  overrides: Record<string, string>,
+): OperationPlan {
+  const code = overrides[plan.field.name];
+  if (!code || code === plan.field.config.code) return plan;
+  const table = tables.get(plan.tableId);
+  if (!table) return plan;
+  const compiled = compileOperationCode(code);
+  return createOperationPlan(tables, table, plan.field, compiled);
 }
 
 function createOperationPlan(
@@ -135,6 +162,15 @@ function createOperationPlan(
     relationTargets.push({ relation, tableId: relation.tableId });
   }
 
+  const autoRelationTargets: OperationAutoRelationTarget[] = [];
+  for (const refName of compiled.references.fields) {
+    const localField = table.fields.find((item) => item.name === refName);
+    if (!localField || !isRelationFieldType(localField.type)) continue;
+    const config = fieldRelationConfig(localField);
+    if (!config) continue;
+    autoRelationTargets.push({ field: localField, tableId: config.targetTableId });
+  }
+
   const lookupTargets: OperationLookupTarget[] = compiled.references.lookups.map((lookup) => ({
     tableRef: lookup.tableRef,
     tableId: resolveTableRefInTables(tables, lookup.tableRef)?.id ?? "",
@@ -144,16 +180,17 @@ function createOperationPlan(
 
   const dependencyTableIds = new Set<string>();
   for (const item of relationTargets) dependencyTableIds.add(item.tableId);
+  for (const item of autoRelationTargets) dependencyTableIds.add(item.tableId);
   for (const item of lookupTargets) {
     if (item.tableId) dependencyTableIds.add(item.tableId);
   }
 
-  void table;
   return {
     field,
     tableId: field.tableId,
     compiled,
     relationTargets,
+    autoRelationTargets,
     lookupTargets,
     dependencyTableIds,
   };
@@ -206,8 +243,24 @@ function validateOperationPlan(
     if (refName === field.name) {
       throw new ApiError(422, `Operasi tidak boleh merujuk field "${field.name}" sendiri.`);
     }
-    if (!fieldNames.has(refName)) {
+    const localField = table.fields.find((item) => item.name === refName);
+    if (!localField) {
       throw new ApiError(422, `Field "${refName}" tidak ditemukan pada tabel "${table.name}".`);
+    }
+    if (isRelationFieldType(localField.type)) {
+      const config = fieldRelationConfig(localField);
+      if (!config) {
+        throw new ApiError(
+          422,
+          `Field relasi "${localField.label}" belum memiliki konfigurasi relasi yang lengkap.`,
+        );
+      }
+      if (!tables.has(config.targetTableId)) {
+        throw new ApiError(
+          422,
+          `Tabel relasi untuk field "${localField.label}" tidak ditemukan.`,
+        );
+      }
     }
   }
 
@@ -260,20 +313,24 @@ function validateOperationPlan(
     if (!lookup.keyField) {
       throw new ApiError(422, "Field kunci lookup() harus berupa teks literal.");
     }
-    if (isBlockedOperationName(lookup.keyField)) {
+    const isInternalId = (name: string) => name === INTERNAL_RELATION_ID_FIELD;
+    if (!isInternalId(lookup.keyField) && isBlockedOperationName(lookup.keyField)) {
       throw new ApiError(422, `Field kunci lookup() "${lookup.keyField}" tidak diizinkan.`);
     }
-    if (!targetFieldNames.has(lookup.keyField)) {
+    if (!isInternalId(lookup.keyField) && !targetFieldNames.has(lookup.keyField)) {
       throw new ApiError(
         422,
         `Field kunci "${lookup.keyField}" tidak ditemukan pada tabel "${targetTable.name}".`,
       );
     }
     if (lookup.resultField !== null) {
-      if (!lookup.resultField || isBlockedOperationName(lookup.resultField)) {
+      if (
+        !lookup.resultField ||
+        (!isInternalId(lookup.resultField) && isBlockedOperationName(lookup.resultField))
+      ) {
         throw new ApiError(422, `Field hasil lookup() "${lookup.resultField ?? ""}" tidak diizinkan.`);
       }
-      if (!targetFieldNames.has(lookup.resultField)) {
+      if (!isInternalId(lookup.resultField) && !targetFieldNames.has(lookup.resultField)) {
         throw new ApiError(
           422,
           `Field hasil "${lookup.resultField}" tidak ditemukan pada tabel "${targetTable.name}".`,
@@ -288,12 +345,14 @@ function validateOperationPlan(
 function planDependencyKeys(
   plan: OperationPlan,
   plansByKey: Map<string, OperationPlan>,
+  tables?: Map<string, LoadedTable>,
 ): Set<string> {
   const dependencies = new Set<string>();
+  const ownKey = opKey(plan.tableId, plan.field.name);
   const addIfOperation = (tableId: string, fieldName: string) => {
     if (!tableId || !fieldName) return;
     const key = opKey(tableId, fieldName);
-    if (plansByKey.has(key)) dependencies.add(key);
+    if (key !== ownKey && plansByKey.has(key)) dependencies.add(key);
   };
 
   for (const refName of plan.compiled.references.fields) {
@@ -303,6 +362,12 @@ function planDependencyKeys(
     addIfOperation(plan.tableId, item.relation.localField);
     addIfOperation(item.tableId, item.relation.targetField);
   }
+  for (const item of plan.autoRelationTargets) {
+    const targetTable = tables?.get(item.tableId);
+    for (const targetField of targetTable?.fields ?? []) {
+      if (targetField.type === "operation") addIfOperation(item.tableId, targetField.name);
+    }
+  }
   for (const item of plan.lookupTargets) {
     addIfOperation(item.tableId, item.keyField);
     if (item.resultField) addIfOperation(item.tableId, item.resultField);
@@ -311,7 +376,10 @@ function planDependencyKeys(
   return dependencies;
 }
 
-function orderOperationPlans(plans: OperationPlan[]): OperationPlan[] {
+function orderOperationPlans(
+  plans: OperationPlan[],
+  tables: Map<string, LoadedTable>,
+): OperationPlan[] {
   const byKey = new Map<string, OperationPlan>();
   for (const plan of plans) byKey.set(opKey(plan.tableId, plan.field.name), plan);
 
@@ -319,7 +387,7 @@ function orderOperationPlans(plans: OperationPlan[]): OperationPlan[] {
   const dependents = new Map<string, Set<string>>();
   for (const plan of plans) {
     const key = opKey(plan.tableId, plan.field.name);
-    const deps = planDependencyKeys(plan, byKey);
+    const deps = planDependencyKeys(plan, byKey, tables);
     indegree.set(key, deps.size);
     for (const dep of deps) {
       const list = dependents.get(dep) ?? new Set<string>();
@@ -362,7 +430,7 @@ function assertNoOperationCycles(
   const dependencies = new Map<string, Set<string>>();
   for (const plan of plans) {
     const key = opKey(plan.tableId, plan.field.name);
-    dependencies.set(key, planDependencyKeys(plan, byKey));
+    dependencies.set(key, planDependencyKeys(plan, byKey, tables));
   }
 
   const color = new Map<string, 0 | 1 | 2>();
@@ -417,13 +485,44 @@ export function validateOperationFieldCandidate(candidate: GlobalField): void {
   assertNoOperationCycles(prospectiveTables, plans);
 }
 
-function loadTargetRows(db: Db, tableId: string): Record<string, OperationPrimitive>[] {
+interface OperationSourceRow {
+  id: string;
+  data: Record<string, FieldValue>;
+}
+
+function loadSourceRows(db: Db, tableId: string): OperationSourceRow[] {
   const rows = db
     .prepare(
-      "SELECT data FROM global_records WHERE table_id = ? AND deleted_at IS NULL ORDER BY position, created_at",
+      "SELECT id, data FROM global_records WHERE table_id = ? AND deleted_at IS NULL ORDER BY position, created_at",
     )
-    .all(tableId) as Array<{ data: string }>;
-  return rows.map((row) => normalizeRecordData(parseJson<Record<string, unknown>>(row.data, {})));
+    .all(tableId) as Array<{ id: string; data: string }>;
+  return rows.map((row) => ({
+    id: row.id,
+    data: parseJson<Record<string, FieldValue>>(row.data, {}),
+  }));
+}
+
+function valueKey(raw: unknown): string {
+  if (raw === null || raw === undefined) return "";
+  if (Array.isArray(raw)) {
+    return raw
+      .map((item) => (item === null || item === undefined ? "" : String(item)))
+      .filter((item) => item !== "")
+      .join(", ");
+  }
+  if (typeof raw === "boolean") return raw ? "true" : "false";
+  return String(raw);
+}
+
+function lookupKeyMatches(candidate: string, key: OperationPrimitive): boolean {
+  if (key === null || key === "") return false;
+  if (candidate === "") return false;
+  const keyText = typeof key === "boolean" ? (key ? "true" : "false") : String(key);
+  if (candidate === keyText) return true;
+  if (candidate.trim() === "" || keyText.trim() === "") return false;
+  const left = Number(candidate);
+  const right = Number(keyText);
+  return Number.isFinite(left) && Number.isFinite(right) && left === right;
 }
 
 function evaluateOperationPlan(
@@ -432,13 +531,80 @@ function evaluateOperationPlan(
   plan: OperationPlan,
   recordData: Record<string, FieldValue>,
 ): string | number {
-  const relationCache = new Map<string, Record<string, OperationPrimitive> | null>();
-  const relationRowsCache = new Map<string, Record<string, OperationPrimitive>[]>();
+  const relationCache = new Map<string, OperationRecordData | null>();
+  const rowsCache = new Map<string, OperationSourceRow[]>();
+  const resolvingRecords = new Set<string>();
 
-  const evalData: Record<string, OperationPrimitive | undefined> = {};
-  for (const [key, value] of Object.entries(recordData)) {
-    evalData[key] = normalizePrimitive(value);
-  }
+  const loadRows = (tableId: string): OperationSourceRow[] => {
+    let rows = rowsCache.get(tableId);
+    if (!rows) {
+      rows = loadSourceRows(db, tableId);
+      rowsCache.set(tableId, rows);
+    }
+    return rows;
+  };
+
+  const relationRowKey = (row: OperationSourceRow, valueField: string): string => {
+    if (valueField === INTERNAL_RELATION_ID_FIELD) return row.id;
+    return valueKey(row.data[valueField]);
+  };
+
+  const resolveRecord = (
+    tableId: string,
+    rawData: Record<string, FieldValue>,
+    rowId: string | null,
+  ): OperationRecordData => {
+    const table = tables.get(tableId);
+    const stackKey = rowId ? `${tableId}::${rowId}` : "";
+    if (!table || (stackKey && resolvingRecords.has(stackKey))) {
+      const fallback: OperationRecordData = {};
+      for (const [key, value] of Object.entries(rawData)) {
+        if (isBlockedOperationName(key)) continue;
+        fallback[key] = normalizePrimitive(value);
+      }
+      return fallback;
+    }
+    if (stackKey) resolvingRecords.add(stackKey);
+    try {
+      const record: OperationRecordData = {};
+      for (const field of table.fields) {
+        if (isBlockedOperationName(field.name)) continue;
+        if (isRelationFieldType(field.type)) {
+          const config = fieldRelationConfig(field);
+          const targetTable = config ? tables.get(config.targetTableId) : undefined;
+          if (!config || !targetTable) {
+            record[field.name] = normalizePrimitive(rawData[field.name]);
+            continue;
+          }
+          const items = relationValuesOf(rawData[field.name]);
+          const targetRows = loadRows(config.targetTableId);
+          const matches: OperationSourceRow[] = [];
+          for (const item of items) {
+            const found = targetRows.find(
+              (row) => relationRowKey(row, config.valueField) === item,
+            );
+            if (found) matches.push(found);
+          }
+          const resolvedMatches = matches.map((row) =>
+            resolveRecord(config.targetTableId, row.data, row.id),
+          );
+          record[field.name] =
+            field.type === "relation_multiple" ? resolvedMatches : resolvedMatches[0] ?? null;
+        } else {
+          record[field.name] = normalizePrimitive(rawData[field.name]);
+        }
+      }
+      for (const [key, value] of Object.entries(rawData)) {
+        if (isBlockedOperationName(key) || key in record) continue;
+        record[key] = normalizePrimitive(value);
+      }
+      return record;
+    } finally {
+      if (stackKey) resolvingRecords.delete(stackKey);
+    }
+  };
+
+  const evalData = resolveRecord(plan.tableId, recordData, null);
 
   const context: OperationEvalContext = {
     data: evalData,
@@ -455,40 +621,45 @@ function evaluateOperationPlan(
       if (!targetTable) {
         throw new OperationError("runtime", `Tabel relasi "${alias}" tidak ditemukan.`);
       }
-      if (!targetTable.fields.some((item) => item.name === relation.targetField)) {
+      if (
+        relation.targetField !== INTERNAL_RELATION_ID_FIELD &&
+        !targetTable.fields.some((item) => item.name === relation.targetField)
+      ) {
         throw new OperationError(
           "runtime",
           `Field target "${relation.targetField}" pada relasi "${alias}" tidak ditemukan.`,
         );
       }
-      const localValue = recordData[relation.localField] ?? null;
-      if (localValue === null || localValue === "") {
+      const localValues = relationValuesOf(recordData[relation.localField]);
+      if (localValues.length === 0) {
         relationCache.set(alias, null);
         return null;
       }
-      let rows = relationRowsCache.get(targetTable.id);
-      if (!rows) {
-        rows = loadTargetRows(db, targetTable.id);
-        relationRowsCache.set(targetTable.id, rows);
-      }
-      let matched: Record<string, OperationPrimitive> | null = null;
-      for (const row of rows) {
-        const candidate = row[relation.targetField];
-        if (candidate !== null && candidate !== undefined && String(candidate) === String(localValue)) {
-          matched = row;
-          break;
-        }
-      }
-      relationCache.set(alias, matched);
-      return matched;
+      const targetRows = loadRows(targetTable.id);
+      const matched = targetRows.find((row) => {
+        const candidate =
+          relation.targetField === INTERNAL_RELATION_ID_FIELD
+            ? row.id
+            : valueKey(row.data[relation.targetField]);
+        return localValues.some((local) => local === candidate);
+      });
+      const resolved = matched
+        ? resolveRecord(targetTable.id, matched.data, matched.id)
+        : null;
+      relationCache.set(alias, resolved);
+      return resolved;
     },
     lookup: (call) => {
       const targetTable = resolveTableRefInTables(tables, call.tableRef);
       if (!targetTable) {
         throw new OperationError("runtime", `Tabel lookup "${call.tableRef}" tidak ditemukan.`);
       }
+      const isInternalId = (name: string) => name === INTERNAL_RELATION_ID_FIELD;
       const targetFieldNames = new Set(targetTable.fields.map((item) => item.name));
-      if (isBlockedOperationName(call.keyField) || !targetFieldNames.has(call.keyField)) {
+      if (
+        !isInternalId(call.keyField) &&
+        (isBlockedOperationName(call.keyField) || !targetFieldNames.has(call.keyField))
+      ) {
         throw new OperationError(
           "runtime",
           `Field kunci "${call.keyField}" tidak ditemukan pada tabel "${targetTable.name}".`,
@@ -496,7 +667,9 @@ function evaluateOperationPlan(
       }
       if (
         call.resultField !== null &&
-        (isBlockedOperationName(call.resultField) || !targetFieldNames.has(call.resultField))
+        !isInternalId(call.resultField) &&
+        (isBlockedOperationName(call.resultField) ||
+          !targetFieldNames.has(call.resultField))
       ) {
         throw new OperationError(
           "runtime",
@@ -504,17 +677,17 @@ function evaluateOperationPlan(
         );
       }
       if (call.keyValue === null || call.keyValue === "") return null;
-      let rows = relationRowsCache.get(targetTable.id);
-      if (!rows) {
-        rows = loadTargetRows(db, targetTable.id);
-        relationRowsCache.set(targetTable.id, rows);
-      }
+      const rows = loadRows(targetTable.id);
       for (const row of rows) {
-        const candidate = row[call.keyField];
-        if (candidate === null || candidate === undefined) continue;
-        if (String(candidate) !== String(call.keyValue)) continue;
-        if (call.resultField !== null) return row[call.resultField] ?? null;
-        return row;
+        const candidate =
+          call.keyField === INTERNAL_RELATION_ID_FIELD
+            ? row.id
+            : valueKey(row.data[call.keyField]);
+        if (!lookupKeyMatches(candidate, call.keyValue)) continue;
+        if (call.resultField === INTERNAL_RELATION_ID_FIELD) return row.id;
+        const resolved = resolveRecord(targetTable.id, row.data, row.id);
+        if (call.resultField !== null) return resolved[call.resultField] ?? null;
+        return resolved;
       }
       return null;
     },
@@ -545,7 +718,7 @@ export function recomputeOperationsAfterChange(
   if (tables.size === 0) return;
   const plans = buildOperationPlans(tables);
   if (plans.length === 0) return;
-  const ordered = orderOperationPlans(plans);
+  const ordered = orderOperationPlans(plans, tables);
   const orderedByTable = new Map<string, OperationPlan[]>();
   for (const plan of ordered) {
     const list = orderedByTable.get(plan.tableId) ?? [];
@@ -559,27 +732,29 @@ export function recomputeOperationsAfterChange(
   if (options.directRecordId) {
     const row = db
       .prepare(
-        "SELECT id, table_id, data FROM global_records WHERE id = ? AND deleted_at IS NULL",
+        "SELECT id, table_id, data, operation_overrides FROM global_records WHERE id = ? AND deleted_at IS NULL",
       )
       .get(options.directRecordId) as
-      | { id: string; table_id: string; data: string }
+      | { id: string; table_id: string; data: string; operation_overrides?: string }
       | undefined;
     if (row) {
       const tablePlans = orderedByTable.get(row.table_id) ?? [];
       if (tablePlans.length > 0) {
         const original = parseJson<Record<string, FieldValue>>(row.data, {});
+        const overrides = parseRecordOperationOverrides(row.operation_overrides);
         const data: Record<string, FieldValue> = { ...original };
-        for (const plan of tablePlans) {
+        for (const basePlan of tablePlans) {
           try {
+            const plan = planWithRecordOverride(tables, basePlan, overrides);
             data[plan.field.name] = evaluateOperationPlan(db, tables, plan, data);
           } catch (error) {
             if (options.directThrow) {
               throw new ApiError(
                 422,
-                `Operasi field "${plan.field.label}": ${operationErrorMessage(error)}`,
+                `Operasi field "${basePlan.field.label}": ${operationErrorMessage(error)}`,
               );
             }
-            data[plan.field.name] = "";
+            data[basePlan.field.name] = "";
           }
         }
         const changed = tablePlans.some((plan) => original[plan.field.name] !== data[plan.field.name]);
@@ -627,22 +802,24 @@ export function recomputeOperationsAfterChange(
       if (tablePlans.length === 0) continue;
       const rows = db
         .prepare(
-          "SELECT id, data FROM global_records WHERE table_id = ? AND deleted_at IS NULL ORDER BY position, created_at",
+          "SELECT id, data, operation_overrides FROM global_records WHERE table_id = ? AND deleted_at IS NULL ORDER BY position, created_at",
         )
-        .all(tableId) as Array<{ id: string; data: string }>;
+        .all(tableId) as Array<{ id: string; data: string; operation_overrides?: string }>;
       for (const row of rows) {
         const original = parseJson<Record<string, FieldValue>>(row.data, {});
+        const overrides = parseRecordOperationOverrides(row.operation_overrides);
         const data: Record<string, FieldValue> = { ...original };
         let changed = false;
-        for (const plan of tablePlans) {
+        for (const basePlan of tablePlans) {
           let next: string | number = "";
           try {
+            const plan = planWithRecordOverride(tables, basePlan, overrides);
             next = evaluateOperationPlan(db, tables, plan, data);
           } catch {
             next = "";
           }
-          if (data[plan.field.name] !== next) {
-            data[plan.field.name] = next;
+          if (data[basePlan.field.name] !== next) {
+            data[basePlan.field.name] = next;
             changed = true;
           }
         }
@@ -675,6 +852,11 @@ function previewPrimitiveForField(
   raw: FieldValue | undefined,
 ): FieldValue {
   if (raw === null || raw === undefined) return null;
+  if (isRelationFieldType(field.type)) {
+    if (Array.isArray(raw)) return raw.map((item) => String(item));
+    const text = String(raw);
+    return text === "" ? null : text;
+  }
   if (Array.isArray(raw)) return raw.join(", ") || null;
   if (typeof raw === "boolean") return raw;
   const text = String(raw);
@@ -690,19 +872,46 @@ function previewPrimitiveForField(
   return text;
 }
 
+export interface OperationPreviewOverride {
+  fieldName: string;
+  code: string;
+  relations?: FieldRelation[];
+}
+
 export function previewOperationFields(
   tableId: string,
   rawData: Record<string, FieldValue | undefined>,
+  override?: OperationPreviewOverride,
 ): OperationFieldPreviewResult {
   const db = getDb();
   const tables = loadAllTables(db);
   const table = tables.get(tableId);
   if (!table) throw new ApiError(404, "Tabel tidak ditemukan.");
 
-  const plans = orderOperationPlans(buildOperationPlans(tables)).filter(
-    (plan) => plan.tableId === tableId,
+  const errors: Record<string, string> = {};
+  let allPlans = buildOperationPlans(tables);
+  if (override) {
+    allPlans = allPlans.map((plan) => {
+      if (plan.tableId !== tableId || plan.field.name !== override.fieldName) return plan;
+      try {
+        const fieldForPreview = override.relations
+          ? {
+              ...plan.field,
+              config: { ...plan.field.config, relations: override.relations },
+            }
+          : plan.field;
+        const compiled = compileOperationCode(override.code);
+        return createOperationPlan(tables, table, fieldForPreview, compiled);
+      } catch (error) {
+        errors[plan.field.name] = operationErrorMessage(error);
+        return plan;
+      }
+    });
+  }
+
+  const tablePlans = orderOperationPlans(allPlans, tables).filter(
+    (plan) => plan.tableId === tableId && plan.field.type === "operation",
   );
-  const tablePlans = plans.filter((plan) => plan.field.type === "operation");
   if (tablePlans.length === 0) return { values: {}, errors: {} };
 
   const data: Record<string, FieldValue> = {};
@@ -715,15 +924,18 @@ export function previewOperationFields(
   }
 
   const values: Record<string, string | number> = {};
-  const errors: Record<string, string> = {};
   for (const plan of tablePlans) {
+    if (errors[plan.field.name]) {
+      data[plan.field.name] = "";
+      values[plan.field.name] = "";
+      continue;
+    }
     try {
       const result = evaluateOperationPlan(db, tables, plan, data);
       data[plan.field.name] = result;
       values[plan.field.name] = result;
     } catch (error) {
-      const message = operationErrorMessage(error);
-      errors[plan.field.name] = message;
+      errors[plan.field.name] = operationErrorMessage(error);
       data[plan.field.name] = "";
       values[plan.field.name] = "";
     }
@@ -786,6 +998,16 @@ export function findOperationFieldReferences(
         }
       }
       if (!referenced) {
+        for (const refName of fieldsRefs) {
+          const localField = table.fields.find((item) => item.name === refName);
+          if (!localField || !isRelationFieldType(localField.type)) continue;
+          if (fieldRelationConfig(localField)?.targetTableId === targetTableId) {
+            referenced = true;
+            break;
+          }
+        }
+      }
+      if (!referenced) {
         for (const lookup of lookups) {
           const target = resolveTableRefInTables(tables, lookup.tableRef);
           if (
@@ -823,6 +1045,13 @@ export function getTableOperationDependencies(
             const target = resolveTableRefInTables(tables, lookup.tableRef);
             return target?.id === targetTableId;
           });
+          if (!referenced) {
+            referenced = refs.fields.some((refName) => {
+              const localField = table.fields.find((item) => item.name === refName);
+              if (!localField || !isRelationFieldType(localField.type)) return false;
+              return fieldRelationConfig(localField)?.targetTableId === targetTableId;
+            });
+          }
         } catch {
           referenced = false;
         }

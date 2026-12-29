@@ -226,7 +226,11 @@ export function TableWorkspace({
   const [columnFilters, setColumnFilters] = useState<Record<string, string>>({});
   const [hiddenColumns, setHiddenColumns] = useState<Set<string>>(new Set());
   const [columnDialogOpen, setColumnDialogOpen] = useState(false);
-  const [detailRecord, setDetailRecord] = useState<GlobalRecord | null>(null);
+  const [detailRecord, setDetailRecord] = useState<GlobalRecord | null>(null);
+  const [operationDialog, setOperationDialog] = useState<{
+    record: GlobalRecord;
+    field: GlobalField;
+  } | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [structureSettingsOpen, setStructureSettingsOpen] = useState(false);
@@ -1007,17 +1011,19 @@ export function TableWorkspace({
                         </th>
                       );
                     })}
-                    <th className="w-16 border-b border-line px-2 py-2" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredRecords.map((record, index) => {
-                    const selected = selectedIds.has(record.id);
-                    return (
-                      <tr
-                        key={record.id}
-                        className={`group hover:bg-warm/30 ${selected ? "bg-brand/5" : ""}`}
-                      >
+                    <th className="sticky right-0 z-20 w-24 min-w-[96px] border-b border-l border-line bg-warm px-2 py-2 text-right font-medium shadow-[-8px_0_12px_-12px_rgba(0,0,0,0.18)]">
+                      <span className="sr-only">Aksi</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredRecords.map((record, index) => {
+                    const selected = selectedIds.has(record.id);
+                    return (
+                      <tr
+                        key={record.id}
+                        className={`group hover:bg-warm/30 ${selected ? "bg-brand/5" : ""}`}
+                      >
                         {canEdit ? (
                           <td className="border-b border-line px-2 py-1 text-center align-top">
                             <Checkbox
@@ -1048,23 +1054,38 @@ export function TableWorkspace({
                               key={column.id}
                               className="border-b border-line px-1 py-1 align-top"
                             >
-                              <RecordCell
-                                field={column.field}
-                                value={record.data[column.field.name] ?? null}
-                                readOnly={!canEdit}
-                                relationSources={relationSources}
-                                onSave={(value) =>
-                                  saveRecord(record, { ...record.data, [column.field.name]: value })
-                                }
-                              />
+                              <RecordCell
+                                field={column.field}
+                                value={record.data[column.field.name] ?? null}
+                                readOnly={!canEdit}
+                                relationSources={relationSources}
+                                onSave={(value) =>
+                                  saveRecord(record, { ...record.data, [column.field.name]: value })
+                                }
+                                onOperationClick={
+                                  canEdit && column.field.type === "operation"
+                                    ? () =>
+                                        setOperationDialog({
+                                          record,
+                                          field: column.field,
+                                        })
+                                    : undefined
+                                }
+                              />
                             </td>
                           );
                         })}
-                        <td className="border-b border-line px-1 py-1 text-right">
-                          <div className="flex items-center justify-end gap-0.5">
-                            <button
-                              type="button"
-                              onClick={() => setDetailRecord(record)}
+                        <td
+                          className={`sticky right-0 z-[5] border-b border-l border-line px-1 py-1 text-right shadow-[-8px_0_12px_-12px_rgba(0,0,0,0.18)] ${
+                            selected
+                              ? "bg-brand-soft"
+                              : "bg-canvas group-hover:bg-warm"
+                          }`}
+                        >
+                          <div className="flex items-center justify-end gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setDetailRecord(record)}
                               className="rounded-[3px] p-1 text-faint hover:bg-warm hover:text-ink"
                               aria-label={`Lihat detail baris ${index + 1}`}
                               title="Lihat detail"
@@ -1530,67 +1551,111 @@ export function TableWorkspace({
         }}
       />
 
-      <RecordFormDialog
-        open={recordForm.open}
-        mode={recordForm.record ? "edit" : "create"}
-        fields={fields}
-        groups={groups}
-        record={recordForm.record}
-        inputMode={inputMode}
-        relationSources={relationSources}
-        tableId={table.id}
-        onClose={() => setRecordForm({ open: false, record: null })}
-        onSaved={(saved, mode) => {
-          setRecords((current) =>
-            mode === "create"
-              ? [...current, saved]
-              : current.map((item) => (item.id === saved.id ? saved : item)),
-          );
-          setRecordForm({ open: false, record: null });
-          toast.success(mode === "create" ? "Baris ditambahkan" : "Baris diperbarui");
-          void refreshData();
-          router.refresh();
-        }}
-      />
-    </div>
+      <RecordFormDialog
+        open={recordForm.open}
+        mode={recordForm.record ? "edit" : "create"}
+        fields={fields}
+        groups={groups}
+        record={recordForm.record}
+        inputMode={inputMode}
+        relationSources={relationSources}
+        tableId={table.id}
+        onClose={() => setRecordForm({ open: false, record: null })}
+        onSaved={(saved, mode) => {
+          setRecords((current) =>
+            mode === "create"
+              ? [...current, saved]
+              : current.map((item) => (item.id === saved.id ? saved : item)),
+          );
+          setRecordForm({ open: false, record: null });
+          toast.success(mode === "create" ? "Baris ditambahkan" : "Baris diperbarui");
+          void refreshData();
+          router.refresh();
+        }}
+      />
+
+      <OperationEditDialog
+        open={Boolean(operationDialog?.record && operationDialog?.field)}
+        record={operationDialog?.record ?? null}
+        field={operationDialog?.field ?? null}
+        fields={fields}
+        tableId={table.id}
+        operationTables={operationTables}
+        onClose={() => setOperationDialog(null)}
+        onRowSaved={(saved) => {
+          setRecords((current) =>
+            current.map((item) => (item.id === saved.id ? saved : item)),
+          );
+          setOperationDialog(null);
+          toast.success("Operasi baris diperbarui");
+          void refreshData();
+          router.refresh();
+        }}
+        onFieldSaved={(saved) => {
+          setFields((current) =>
+            current.map((item) => (item.id === saved.id ? saved : item)),
+          );
+          setOperationDialog(null);
+          toast.success("Ekspresi operasi diperbarui untuk semua baris");
+          void refreshData();
+          router.refresh();
+        }}
+      />
+    </div>
   );
 }
 
-function RecordCell({
-  field,
-  value,
-  readOnly,
-  relationSources,
-  onSave,
-}: {
-  field: GlobalField;
-  value: FieldValue;
-  readOnly: boolean;
-  relationSources: RelationSourceTable[];
-  onSave: (value: FieldValue) => void;
-}) {
+function RecordCell({
+  field,
+  value,
+  readOnly,
+  relationSources,
+  onSave,
+  onOperationClick,
+}: {
+  field: GlobalField;
+  value: FieldValue;
+  readOnly: boolean;
+  relationSources: RelationSourceTable[];
+  onSave: (value: FieldValue) => void;
+  onOperationClick?: () => void;
+}) {
   const [local, setLocal] = useState<FieldValue>(value);
   const [richTextOpen, setRichTextOpen] = useState(false);
   const [richTextDraft, setRichTextDraft] = useState(String(value ?? ""));
   const baseClass =
     "w-full rounded-[3px] border border-transparent bg-transparent px-1.5 py-1 text-[12px] hover:border-line focus:border-brand focus:bg-canvas focus:outline-none";
 
-  if (field.type === "operation") {
-    const text =
-      value === null || value === undefined || value === ""
-        ? "—"
-        : Array.isArray(value)
-          ? value.join(", ")
-          : String(value);
-    return (
-      <span
-        className="block whitespace-pre-wrap break-words px-1.5 py-1 text-[12px] text-muted"
-        title={text}
-      >
-        {text}
-      </span>
-    );
-  }
+  if (field.type === "operation") {
+    const text =
+      value === null || value === undefined || value === ""
+        ? "—"
+        : Array.isArray(value)
+          ? value.join(", ")
+          : String(value);
+    if (readOnly || !onOperationClick) {
+      return (
+        <span
+          className="block whitespace-pre-wrap break-words px-1.5 py-1 text-[12px] text-muted"
+          title={text}
+        >
+          {text}
+        </span>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={onOperationClick}
+        className="group/op flex w-full items-start gap-1 rounded-[3px] border border-transparent px-1.5 py-1 text-left text-[12px] text-muted hover:border-line hover:bg-warm/50 focus:border-brand focus:outline-none"
+        title="Klik untuk mengedit ekspresi operasi"
+        aria-label={`Edit operasi ${field.label}`}
+      >
+        <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{text}</span>
+        <Pencil className="mt-0.5 h-3 w-3 shrink-0 text-faint opacity-0 transition-opacity group-hover/op:opacity-100" />
+      </button>
+    );
+  }
 
   if (isRelationFieldType(field.type)) {
     return (
@@ -1766,14 +1831,49 @@ function getOperationSuggestions(
   const normalizedQuery = query.trim().toLowerCase();
   const localFields = currentFields.filter((item) => item.id !== excludeFieldId);
 
-  for (const field of localFields) {
-    suggestions.push({
-      label: field.name,
-      insert: field.name,
-      detail: `Field: ${field.label}${field.type === "operation" ? " · operasi" : ""}`,
-      group: "Field tabel ini",
-    });
-  }
+  for (const field of localFields) {
+    if (isRelationFieldType(field.type)) {
+      const relationConfig = fieldRelationConfig(field);
+      const target = relationConfig
+        ? tables.find((item) => item.id === relationConfig.targetTableId) ?? null
+        : null;
+      const multiple = field.type === "relation_multiple";
+      const group = multiple ? "Relasi field (array)" : "Relasi field (objek)";
+      suggestions.push({
+        label: field.name,
+        insert: field.name,
+        detail: target
+          ? `${multiple ? "Array objek relasi" : "Objek relasi"} → ${target.name}`
+          : `Field relasi: ${field.label}`,
+        group,
+      });
+      if (target) {
+        if (multiple) {
+          suggestions.push({
+            label: `${field.name}[0]`,
+            insert: `${field.name}[0]`,
+            detail: `Objek pertama array relasi → ${target.name}`,
+            group,
+          });
+        }
+        for (const targetField of target.fields) {
+          suggestions.push({
+            label: `${field.name}.${targetField.name}`,
+            insert: `${field.name}.${targetField.name}`,
+            detail: `${target.name} · ${targetField.label}${multiple ? " (semua baris)" : ""}`,
+            group,
+          });
+        }
+      }
+      continue;
+    }
+    suggestions.push({
+      label: field.name,
+      insert: field.name,
+      detail: `Field: ${field.label}${field.type === "operation" ? " · operasi" : ""}`,
+      group: "Field tabel ini",
+    });
+  }
   if (normalizedQuery === "" || normalizedQuery.startsWith("record")) {
     for (const field of localFields) {
       suggestions.push({
@@ -1821,22 +1921,43 @@ function getOperationSuggestions(
     suggestions.push({ ...helper, group: "Fungsi" });
   }
 
-  for (const table of tables) {
-    if (table.fields.length === 0) continue;
-    const keyField =
-      table.fields.find((field) => ["kode", "id", "key"].includes(field.name))?.name ??
-      table.fields[0].name;
-    const valueField =
-      table.fields.find((field) => ["nama", "name", "label"].includes(field.name))?.name ??
-      table.fields[1]?.name ??
-      table.fields[0].name;
-    suggestions.push({
-      label: `lookup ${table.name}`,
-      insert: `lookup("${table.slug}", "${keyField}", ${valueField})`,
-      detail: `Ambil ${valueField} dari ${table.name} berdasarkan ${keyField}`,
-      group: "Lookup tabel",
-    });
-  }
+  for (const table of tables) {
+    if (table.fields.length === 0) continue;
+    const keyField =
+      table.fields.find((field) => ["kode", "id", "key"].includes(field.name))?.name ??
+      table.fields[0].name;
+    const valueField =
+      table.fields.find((field) => ["nama", "name", "label"].includes(field.name))?.name ??
+      table.fields[1]?.name ??
+      table.fields[0].name;
+    const localKeyCandidate =
+      localFields.find((field) => field.name === keyField) ??
+      localFields.find((field) => field.name.toLowerCase().includes(keyField.toLowerCase())) ??
+      localFields.find(
+        (field) => !isRelationFieldType(field.type) && field.type !== "operation",
+      ) ??
+      localFields[0];
+    const keyValueExpr = localKeyCandidate?.name ?? "";
+    suggestions.push({
+      label: `lookup ${table.name}`,
+      insert: keyValueExpr
+        ? `lookup("${table.slug}", "${keyField}", ${keyValueExpr})`
+        : `lookup("${table.slug}", "${keyField}", )`,
+      detail: `Ambil baris ${table.name} berdasarkan ${keyField}`,
+      group: "Lookup tabel",
+      cursorOffset: keyValueExpr
+        ? undefined
+        : `lookup("${table.slug}", "${keyField}", `.length,
+    });
+    if (keyValueExpr) {
+      suggestions.push({
+        label: `lookup ${table.name}.${valueField}`,
+        insert: `lookup("${table.slug}", "${keyField}", ${keyValueExpr}, "${valueField}")`,
+        detail: `Ambil ${valueField} dari ${table.name} berdasarkan ${keyField}`,
+        group: "Lookup tabel",
+      });
+    }
+  }
 
   const filtered = normalizedQuery
     ? suggestions.filter(
@@ -1873,25 +1994,42 @@ function OperationCodeEditor({
   tables: OperationTableDefinition[];
   relations: FieldRelation[];
 }) {
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const [suggestionState, setSuggestionState] = useState<{
-    start: number;
-    end: number;
-    query: string;
-  } | null>(null);
-  const [selectedIndex, setSelectedIndex] = useState(0);
-
-  const suggestions = suggestionState
-    ? getOperationSuggestions(
-        suggestionState.query,
-        currentFields,
-        excludeFieldId,
-        tables,
-        relations,
-      )
-    : [];
-  const safeIndex =
-    suggestions.length === 0 ? 0 : Math.min(selectedIndex, suggestions.length - 1);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const suggestionListRef = useRef<HTMLDivElement>(null);
+  const [suggestionState, setSuggestionState] = useState<{
+    start: number;
+    end: number;
+    query: string;
+  } | null>(null);
+  const [selectedIndex, setSelectedIndex] = useState(0);
+
+  const suggestions = suggestionState
+    ? getOperationSuggestions(
+        suggestionState.query,
+        currentFields,
+        excludeFieldId,
+        tables,
+        relations,
+      )
+    : [];
+  const safeIndex =
+    suggestions.length === 0 ? 0 : Math.min(selectedIndex, suggestions.length - 1);
+
+  useEffect(() => {
+    if (!suggestionState) return;
+    const container = suggestionListRef.current;
+    const item = container?.querySelector<HTMLElement>(
+      `[data-suggestion-index="${safeIndex}"]`,
+    );
+    if (!container || !item) return;
+    const containerRect = container.getBoundingClientRect();
+    const itemRect = item.getBoundingClientRect();
+    if (itemRect.top < containerRect.top) {
+      container.scrollTop -= containerRect.top - itemRect.top;
+    } else if (itemRect.bottom > containerRect.bottom) {
+      container.scrollTop += itemRect.bottom - containerRect.bottom;
+    }
+  }, [safeIndex, suggestionState]);
 
   const groupedSuggestions = useMemo(() => {
     const groups = new Map<string, Array<{ item: OperationSuggestion; index: number }>>();
@@ -1993,36 +2131,40 @@ function OperationCodeEditor({
           Saran
         </button>
       </div>
-      {suggestionState ? (
-        <div className="mt-1.5 max-h-56 overflow-y-auto rounded-[6px] border border-line bg-canvas shadow-sm">
-          {suggestions.length === 0 ? (
-            <p className="px-2.5 py-2 text-[11px] text-faint">Tidak ada saran yang cocok.</p>
-          ) : (
-            groupedSuggestions.map(([group, items]) => (
-              <div key={group} className="border-b border-line last:border-b-0">
-                <div className="bg-warm/70 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.05em] text-faint">
-                  {group}
-                </div>
-                {items.map(({ item, index }) => (
-                  <button
-                    key={`${group}:${item.insert}`}
-                    type="button"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onMouseEnter={() => setSelectedIndex(index)}
-                    onClick={() => insertSuggestion(item)}
-                    className={`flex w-full items-center justify-between gap-3 px-2.5 py-1 text-left text-[11.5px] ${
-                      index === safeIndex ? "bg-brand/10 text-ink" : "text-muted hover:bg-warm"
-                    }`}
-                  >
-                    <span className="min-w-0 truncate font-mono">{item.label}</span>
-                    <span className="shrink-0 truncate text-[10.5px] text-faint">{item.detail}</span>
-                  </button>
-                ))}
-              </div>
-            ))
-          )}
-        </div>
-      ) : null}
+      {suggestionState ? (
+        <div
+          ref={suggestionListRef}
+          className="mt-1.5 max-h-56 overflow-y-auto rounded-[6px] border border-line bg-canvas shadow-sm"
+        >
+          {suggestions.length === 0 ? (
+            <p className="px-2.5 py-2 text-[11px] text-faint">Tidak ada saran yang cocok.</p>
+          ) : (
+            groupedSuggestions.map(([group, items]) => (
+              <div key={group} className="border-b border-line last:border-b-0">
+                <div className="bg-warm/70 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.05em] text-faint">
+                  {group}
+                </div>
+                {items.map(({ item, index }) => (
+                  <button
+                    key={`${group}:${item.insert}`}
+                    type="button"
+                    data-suggestion-index={index}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseMove={() => setSelectedIndex(index)}
+                    onClick={() => insertSuggestion(item)}
+                    className={`flex w-full items-center justify-between gap-3 px-2.5 py-1 text-left text-[11.5px] ${
+                      index === safeIndex ? "bg-brand/10 text-ink" : "text-muted hover:bg-warm"
+                    }`}
+                  >
+                    <span className="min-w-0 truncate font-mono">{item.label}</span>
+                    <span className="shrink-0 truncate text-[10.5px] text-faint">{item.detail}</span>
+                  </button>
+                ))}
+              </div>
+            ))
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -2476,29 +2618,31 @@ function FieldDialog({
                 tables={operationTables}
                 relations={relations}
               />
-              <p className="mt-1 text-[10.5px] text-faint">
-                Contoh: <code>concat(nama, &quot; - &quot;, nip)</code>,{" "}
-                <code>jumlah * harga</code>, <code>rel.unit.nama</code>, atau{" "}
-                <code>lookup(&quot;unit_kerja&quot;, &quot;kode&quot;, kode_unit).nama</code>.
-              </p>
+              <p className="mt-1 text-[10.5px] text-faint">
+                Contoh: <code>concat(nama, &quot; - &quot;, nip)</code>,{" "}
+                <code>jumlah * harga</code>, <code>unit.nama</code> (objek relasi),{" "}
+                <code>anggota.nama</code> (array relasi), atau{" "}
+                <code>lookup(&quot;unit_kerja&quot;, &quot;kode&quot;, kode_unit).nama</code>.
+              </p>
             </div>
             <div className="rounded-[6px] border border-line bg-warm/30 p-2.5">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="text-[12px] font-medium text-muted">Relasi tabel</div>
-                  <p className="text-[10.5px] text-faint">
-                    Akses baris pertama yang cocok lewat <code>rel.alias.field</code>.
-                  </p>
-                </div>
-                <Button size="xs" variant="secondary" type="button" onClick={addRelation}>
-                  <Plus className="h-3 w-3" />
-                  Relasi
-                </Button>
-              </div>
-              {relations.length === 0 ? (
-                <p className="mt-2 text-[11px] text-faint">
-                  Opsional. Tambahkan relasi untuk mengambil nilai dari tabel lain.
-                </p>
+                  <p className="text-[10.5px] text-faint">
+                    Field relasi dapat langsung dipakai sebagai objek/array. Blok ini opsional
+                    untuk akses manual baris pertama lewat <code>rel.alias.field</code>.
+                  </p>
+                </div>
+                <Button size="xs" variant="secondary" type="button" onClick={addRelation}>
+                  <Plus className="h-3 w-3" />
+                  Relasi
+                </Button>
+              </div>
+              {relations.length === 0 ? (
+                <p className="mt-2 text-[11px] text-faint">
+                  Opsional. Tambahkan relasi manual bila perlu mengambil baris dari tabel lain.
+                </p>
               ) : (
                 <div className="mt-2 flex flex-col gap-2">
                   {relations.map((relation, index) => {
@@ -2597,12 +2741,483 @@ function FieldDialog({
             </div>
           </div>
         ) : null}
-        {type === "select" ? (
-          <Field label="Pilihan (pisahkan dengan koma)" hint="mis. PNS, PPPK, Honorer">
-            <Input value={options} onChange={(event) => setOptions(event.target.value)} />
-          </Field>
-        ) : null}
-      </div>
-    </Dialog>
-  );
-}
+        {type === "select" ? (
+          <Field label="Pilihan (pisahkan dengan koma)" hint="mis. PNS, PPPK, Honorer">
+            <Input value={options} onChange={(event) => setOptions(event.target.value)} />
+          </Field>
+        ) : null}
+      </div>
+    </Dialog>
+  );
+}
+
+function OperationEditDialog({
+  open,
+  record,
+  field,
+  fields,
+  tableId,
+  operationTables,
+  onClose,
+  onRowSaved,
+  onFieldSaved,
+}: {
+  open: boolean;
+  record: GlobalRecord | null;
+  field: GlobalField | null;
+  fields: GlobalField[];
+  tableId: string;
+  operationTables: OperationTableDefinition[];
+  onClose: () => void;
+  onRowSaved: (record: GlobalRecord) => void;
+  onFieldSaved: (field: GlobalField) => void;
+}) {
+  const dialogKey = `${open}:${record?.id ?? ""}:${field?.id ?? ""}`;
+  const initialCode = useMemo(() => {
+    if (!field) return "";
+    return record?.operationOverrides?.[field.name] ?? field.config.code ?? "";
+  }, [field, record]);
+
+  const [code, setCode] = useState(initialCode);
+  const [relations, setRelations] = useState<FieldRelation[]>(
+    field?.config.relations.map((relation) => ({ ...relation })) ?? [],
+  );
+  const [previewValue, setPreviewValue] = useState<string | number | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewDone, setPreviewDone] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [savingRow, setSavingRow] = useState(false);
+  const [savingAll, setSavingAll] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [lastKey, setLastKey] = useState(dialogKey);
+
+  if (dialogKey !== lastKey) {
+    setLastKey(dialogKey);
+    setCode(initialCode);
+    setRelations(field?.config.relations.map((relation) => ({ ...relation })) ?? []);
+    setPreviewValue(null);
+    setPreviewError(null);
+    setPreviewDone(false);
+    setPreviewLoading(false);
+    setSavingRow(false);
+    setSavingAll(false);
+    setError(null);
+  }
+
+  const localFields = useMemo(
+    () => (field ? fields.filter((item) => item.id !== field.id) : fields),
+    [fields, field],
+  );
+
+  const updateRelation = (index: number, patch: Partial<FieldRelation>) => {
+    setRelations((current) =>
+      current.map((item, itemIndex) => (itemIndex === index ? { ...item, ...patch } : item)),
+    );
+    setPreviewDone(false);
+  };
+
+  const addRelation = () => {
+    setRelations((current) => [
+      ...current,
+      {
+        alias: "",
+        tableId: "",
+        localField: localFields[0]?.name ?? "",
+        targetField: "",
+      },
+    ]);
+    setPreviewDone(false);
+  };
+
+  const handleRelationTable = (index: number, nextTableId: string) => {
+    setRelations((current) =>
+      current.map((item, itemIndex) => {
+        if (itemIndex !== index) return item;
+        const target = operationTables.find((entry) => entry.id === nextTableId);
+        return {
+          ...item,
+          tableId: nextTableId,
+          localField: item.localField || localFields[0]?.name || "",
+          targetField:
+            target?.fields.find((entry) => entry.name === item.targetField)?.name ??
+            target?.fields[0]?.name ??
+            "",
+        };
+      }),
+    );
+    setPreviewDone(false);
+  };
+
+  const cleanRelations = () =>
+    relations.map((relation) => ({
+      alias: relation.alias.trim(),
+      tableId: relation.tableId.trim(),
+      localField: relation.localField.trim(),
+      targetField: relation.targetField.trim(),
+    }));
+
+  const runPreview = async () => {
+    if (!field || !record) return;
+    if (!code.trim()) {
+      setPreviewError("Ekspresi operasi wajib diisi.");
+      setPreviewValue(null);
+      setPreviewDone(true);
+      return;
+    }
+    setPreviewLoading(true);
+    setPreviewError(null);
+    setPreviewValue(null);
+    try {
+      const response = await fetch(`/api/tables/${tableId}/operations/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          data: record.data,
+          override: {
+            fieldName: field.name,
+            code: code.trim(),
+            relations: cleanRelations(),
+          },
+        }),
+      });
+      const payload = (await response.json()) as {
+        values?: Record<string, string | number>;
+        errors?: Record<string, string>;
+        error?: string;
+      };
+      if (!response.ok) {
+        setPreviewError(payload.error ?? "Gagal menghitung preview.");
+        setPreviewDone(true);
+        return;
+      }
+      if (payload.errors?.[field.name]) {
+        setPreviewError(payload.errors[field.name]);
+      } else {
+        setPreviewValue(payload.values?.[field.name] ?? "");
+      }
+      setPreviewDone(true);
+    } catch {
+      setPreviewError("Koneksi gagal. Coba lagi.");
+      setPreviewDone(true);
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const saveRow = async () => {
+    if (!field || !record) return;
+    if (!code.trim()) {
+      setError("Ekspresi operasi wajib diisi.");
+      return;
+    }
+    setSavingRow(true);
+    setError(null);
+    try {
+      const response = await fetch(
+        `/api/tables/${tableId}/records/${record.id}/operation`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fieldId: field.id, code: code.trim() }),
+        },
+      );
+      const payload = (await response.json()) as { record?: GlobalRecord; error?: string };
+      if (!response.ok || !payload.record) {
+        setError(payload.error ?? "Gagal menyimpan operasi untuk baris ini.");
+        return;
+      }
+      onRowSaved(payload.record);
+    } catch {
+      setError("Koneksi gagal. Coba lagi.");
+    } finally {
+      setSavingRow(false);
+    }
+  };
+
+  const saveAll = async () => {
+    if (!field) return;
+    if (!code.trim()) {
+      setError("Ekspresi operasi wajib diisi.");
+      return;
+    }
+    const clean = cleanRelations();
+    if (
+      clean.some(
+        (relation) =>
+          !relation.alias || !relation.tableId || !relation.localField || !relation.targetField,
+      )
+    ) {
+      setError("Lengkapi alias, tabel, field lokal, dan field target pada semua relasi.");
+      return;
+    }
+    setSavingAll(true);
+    setError(null);
+    try {
+      const response = await fetch(`/api/tables/${tableId}/fields/${field.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "operation",
+          clearOperationOverrides: true,
+          config: {
+            code: code.trim(),
+            relations: clean,
+            description: field.config.description,
+          },
+        }),
+      });
+      const payload = (await response.json()) as { field?: GlobalField; error?: string };
+      if (!response.ok || !payload.field) {
+        setError(payload.error ?? "Gagal menyimpan ekspresi operasi.");
+        return;
+      }
+      onFieldSaved(payload.field);
+    } catch {
+      setError("Koneksi gagal. Coba lagi.");
+    } finally {
+      setSavingAll(false);
+    }
+  };
+
+  const busy = previewLoading || savingRow || savingAll;
+
+  return (
+    <Dialog
+      open={open}
+      onClose={busy ? () => {} : onClose}
+      title={field ? `Edit operasi ${field.label}` : "Edit operasi"}
+      description="Ubah ekspresi untuk baris ini saja atau terapkan ke seluruh baris tabel."
+      size="lg"
+      footer={
+        <>
+          <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>
+            Batal
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={runPreview}
+            loading={previewLoading}
+            disabled={!field || !record || savingRow || savingAll}
+          >
+            <Eye className="h-3.5 w-3.5" />
+            Preview
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={saveRow}
+            loading={savingRow}
+            disabled={!field || !record || previewLoading || savingAll}
+          >
+            Simpan baris ini
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            onClick={saveAll}
+            loading={savingAll}
+            disabled={!field || previewLoading || savingRow}
+          >
+            <Check className="h-3.5 w-3.5" />
+            Simpan ke semua baris
+          </Button>
+        </>
+      }
+    >
+      <div className="flex max-h-[68vh] flex-col gap-3 overflow-y-auto pr-1">
+        {record ? (
+          <div className="rounded-[6px] border border-line bg-warm/30 px-2.5 py-2 text-[11.5px] text-muted">
+            Baris data:{" "}
+            <span className="font-medium text-ink">
+              {(() => {
+                const sampleField = fields.find(
+                  (item) =>
+                    item.type === "text" ||
+                    item.type === "email" ||
+                    item.type === "number" ||
+                    item.type === "longtext",
+                );
+                const label =
+                  sampleField && record.data[sampleField.name]
+                    ? String(record.data[sampleField.name])
+                    : record.id;
+                return label;
+              })()}
+            </span>
+            {field && record.operationOverrides?.[field.name] ? (
+              <span className="ml-1.5 rounded-[3px] bg-brand/10 px-1.5 py-0.5 text-[10px] font-medium text-brand">
+                ekspresi khusus baris
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div>
+          <label className="text-[12px] font-medium text-muted">Ekspresi operasi</label>
+          <OperationCodeEditor
+            value={code}
+            onChange={(next) => {
+              setCode(next);
+              setPreviewDone(false);
+              setPreviewError(null);
+              setError(null);
+            }}
+            currentFields={fields}
+            excludeFieldId={field?.id}
+            tables={operationTables}
+            relations={relations}
+          />
+          <p className="mt-1 text-[10.5px] text-faint">
+            Tekan Ctrl+Spasi di dalam ekspresi untuk saran field, relasi, dan fungsi.
+          </p>
+        </div>
+
+        {previewDone || previewLoading ? (
+          <div className="rounded-[6px] border border-line bg-warm/30 px-2.5 py-2">
+            <div className="text-[10.5px] font-semibold uppercase tracking-[0.05em] text-faint">
+              Hasil preview
+            </div>
+            {previewLoading ? (
+              <div className="mt-1 text-[12px] text-faint">Menghitung…</div>
+            ) : previewError ? (
+              <div className="mt-1 text-[12px] text-danger">{previewError}</div>
+            ) : (
+              <div className="mt-1 whitespace-pre-wrap break-words rounded-[5px] border border-line bg-canvas px-2 py-1.5 text-[12px] text-ink">
+                {previewValue === null || previewValue === undefined || previewValue === ""
+                  ? "—"
+                  : String(previewValue)}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        <div className="rounded-[6px] border border-line bg-warm/30 p-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-[12px] font-medium text-muted">Relasi tabel</div>
+              <p className="text-[10.5px] text-faint">
+                Field relasi dapat langsung dipakai sebagai objek/array. Blok ini opsional
+                untuk akses manual baris pertama lewat <code>rel.alias.field</code>.
+              </p>
+            </div>
+            <Button size="xs" variant="secondary" type="button" onClick={addRelation}>
+              <Plus className="h-3 w-3" />
+              Relasi
+            </Button>
+          </div>
+
+          {relations.length === 0 ? (
+            <p className="mt-2 text-[11px] text-faint">
+              Opsional. Tambahkan relasi untuk mengambil nilai dari tabel lain.
+            </p>
+          ) : (
+            <div className="mt-2 flex flex-col gap-2">
+              {relations.map((relation, index) => {
+                const targetTable = operationTables.find(
+                  (item) => item.id === relation.tableId,
+                );
+                return (
+                  <div
+                    key={index}
+                    className="rounded-[5px] border border-line bg-canvas p-2"
+                  >
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <label className="flex flex-col gap-1 text-[10.5px] font-medium text-faint">
+                        Alias
+                        <Input
+                          value={relation.alias}
+                          onChange={(event) =>
+                            updateRelation(index, { alias: event.target.value })
+                          }
+                          placeholder="unit"
+                          className="h-8 font-mono text-[11.5px]"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 text-[10.5px] font-medium text-faint">
+                        Tabel target
+                        <Select
+                          value={relation.tableId}
+                          onChange={(event) =>
+                            handleRelationTable(index, event.target.value)
+                          }
+                          className="h-8 text-[11.5px]"
+                        >
+                          <option value="">Pilih tabel…</option>
+                          {operationTables.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </label>
+                      <label className="flex flex-col gap-1 text-[10.5px] font-medium text-faint">
+                        Field tabel ini
+                        <Select
+                          value={relation.localField}
+                          onChange={(event) =>
+                            updateRelation(index, { localField: event.target.value })
+                          }
+                          className="h-8 text-[11.5px]"
+                        >
+                          <option value="">Pilih field…</option>
+                          {localFields.map((item) => (
+                            <option key={item.id} value={item.name}>
+                              {item.label} ({item.name})
+                            </option>
+                          ))}
+                        </Select>
+                      </label>
+                      <label className="flex flex-col gap-1 text-[10.5px] font-medium text-faint">
+                        Field tabel target
+                        <Select
+                          value={relation.targetField}
+                          onChange={(event) =>
+                            updateRelation(index, { targetField: event.target.value })
+                          }
+                          disabled={!targetTable}
+                          className="h-8 text-[11.5px]"
+                        >
+                          <option value="">Pilih field…</option>
+                          {(targetTable?.fields ?? []).map((item) => (
+                            <option key={item.name} value={item.name}>
+                              {item.label} ({item.name})
+                            </option>
+                          ))}
+                        </Select>
+                      </label>
+                    </div>
+                    <div className="mt-1.5 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRelations((current) =>
+                            current.filter((_, itemIndex) => itemIndex !== index),
+                          );
+                          setPreviewDone(false);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-[3px] px-1.5 py-0.5 text-[10.5px] font-medium text-danger hover:bg-danger-soft"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Hapus relasi
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {error ? (
+          <p
+            role="alert"
+            className="rounded-[6px] border border-danger/30 bg-danger-soft px-3 py-2 text-[11.5px] text-danger"
+          >
+            {error}
+          </p>
+        ) : null}
+      </div>
+    </Dialog>
+  );
+}

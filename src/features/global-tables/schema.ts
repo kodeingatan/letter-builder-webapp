@@ -70,6 +70,7 @@ export const fieldInputSchema = z.object({
 
 export const fieldUpdateSchema = fieldInputSchema.partial().extend({
   position: z.number().int().min(0).max(200).optional(),
+  clearOperationOverrides: z.boolean().optional(),
 });
 
 export const fieldReorderSchema = z.object({
@@ -98,8 +99,27 @@ export const bulkRecordActionSchema = z.object({
   ids: z.array(z.string().trim().min(1)).min(1, "Pilih minimal satu baris.").max(1000),
 });
 
+export const operationPreviewRelationSchema = z.object({
+  alias: z.string().max(60).default(""),
+  tableId: z.string().max(120).default(""),
+  localField: z.string().max(120).default(""),
+  targetField: z.string().max(120).default(""),
+});
+
+export const operationPreviewOverrideSchema = z.object({
+  fieldName: z.string().trim().min(1),
+  code: z.string().max(4000).default(""),
+  relations: z.array(operationPreviewRelationSchema).max(20).optional(),
+});
+
 export const operationPreviewSchema = z.object({
   data: z.record(z.string(), recordValueSchema),
+  override: operationPreviewOverrideSchema.optional(),
+});
+
+export const recordOperationOverrideSchema = z.object({
+  fieldId: z.string().trim().min(1),
+  code: z.string().trim().min(1, "Ekspresi operasi wajib diisi.").max(4000, "Ekspresi operasi maksimal 4000 karakter."),
 });
 
 export const tableIdsSchema = z.object({

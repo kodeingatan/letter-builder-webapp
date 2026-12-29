@@ -6,5 +6,5 @@ export const POST = withApi(async (request, context) => {
   await requireAdmin();
   const { id } = await context.params;
   const input = await readJson(request, operationPreviewSchema);
-  return jsonOk(previewOperationFields(id, input.data));
+  return jsonOk(previewOperationFields(id, input.data, input.override));
 });

@@ -21,6 +21,7 @@ import type {
   fieldReorderSchema,
   fieldUpdateSchema,
   recordInputSchema,
+  recordOperationOverrideSchema,
   tableInputSchema,
   tableStructureSchema,
 } from "./schema";
@@ -55,6 +56,7 @@ type FieldUpdate = z.infer<typeof fieldUpdateSchema>;
 type FieldReorder = z.infer<typeof fieldReorderSchema>;
 type TableStructureInput = z.infer<typeof tableStructureSchema>;
 type RecordInput = z.infer<typeof recordInputSchema>;
+type RecordOperationOverrideInput = z.infer<typeof recordOperationOverrideSchema>;
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -683,20 +685,45 @@ export function updateField(fieldId: string, input: FieldUpdate): GlobalField {
       previousRelation.targetTableId !== nextRelation.targetTableId ||
       previousRelation.valueField !== nextRelation.valueField);
   const shouldClearRecordField = relationStorageChanged;
+  const operationChanged =
+    nextIsOperation &&
+    (input.clearOperationOverrides === true ||
+      (existingField.type === "operation" &&
+        (existingField.config.code !== candidate.config.code ||
+          JSON.stringify(existingField.config.relations) !==
+            JSON.stringify(candidate.config.relations))));
 
   const now = nowIso();
   try {
     db.transaction(() => {
-      if (name !== existingField.name || shouldClearRecordField) {
+      if (
+        name !== existingField.name ||
+        shouldClearRecordField ||
+        existingField.type === "operation" ||
+        nextIsOperation
+      ) {
         const records = db
-          .prepare("SELECT id, data FROM global_records WHERE table_id = ?")
-          .all(existingField.tableId) as Array<{ id: string; data: string }>;
+          .prepare("SELECT id, data, operation_overrides FROM global_records WHERE table_id = ?")
+          .all(existingField.tableId) as Array<{
+          id: string;
+          data: string;
+          operation_overrides?: string;
+        }>;
         const updateRecordData = db.prepare(
-          "UPDATE global_records SET data = ?, updated_at = ? WHERE id = ?",
+          "UPDATE global_records SET data = ?, operation_overrides = ?, updated_at = ? WHERE id = ?",
         );
         for (const record of records) {
           const data = parseJson<Record<string, unknown>>(record.data, {});
+          const rawOverrides = parseJson<Record<string, unknown>>(
+            String(record.operation_overrides ?? "{}"),
+            {},
+          );
+          const overrides: Record<string, string> = {};
+          for (const [key, value] of Object.entries(rawOverrides ?? {})) {
+            if (typeof value === "string") overrides[key] = value;
+          }
           let changed = false;
+          let overridesChanged = false;
           if (name !== existingField.name && existingField.name in data) {
             data[name] = data[existingField.name];
             delete data[existingField.name];
@@ -706,7 +733,18 @@ export function updateField(fieldId: string, input: FieldUpdate): GlobalField {
             delete data[name];
             changed = true;
           }
-          if (changed) updateRecordData.run(JSON.stringify(data), now, record.id);
+          if (name !== existingField.name && existingField.name in overrides) {
+            overrides[name] = overrides[existingField.name];
+            delete overrides[existingField.name];
+            overridesChanged = true;
+          }
+          if ((!nextIsOperation || operationChanged) && name in overrides) {
+            delete overrides[name];
+            overridesChanged = true;
+          }
+          if (changed || overridesChanged) {
+            updateRecordData.run(JSON.stringify(data), JSON.stringify(overrides), now, record.id);
+          }
         }
       }
 
@@ -841,14 +879,37 @@ export function deleteField(fieldId: string): { usage: number } {
   db.transaction(() => {
     db.prepare("DELETE FROM global_fields WHERE id = ?").run(fieldId);
     const records = db
-      .prepare("SELECT id, data FROM global_records WHERE table_id = ?")
-      .all(String(existing.table_id)) as Array<{ id: string; data: string }>;
-    const update = db.prepare("UPDATE global_records SET data = ?, updated_at = ? WHERE id = ?");
+      .prepare("SELECT id, data, operation_overrides FROM global_records WHERE table_id = ?")
+      .all(String(existing.table_id)) as Array<{
+      id: string;
+      data: string;
+      operation_overrides?: string;
+    }>;
+    const update = db.prepare(
+      "UPDATE global_records SET data = ?, operation_overrides = ?, updated_at = ? WHERE id = ?",
+    );
     records.forEach((record) => {
       const data = parseJson<Record<string, unknown>>(record.data, {});
+      const rawOverrides = parseJson<Record<string, unknown>>(
+        String(record.operation_overrides ?? "{}"),
+        {},
+      );
+      const overrides: Record<string, string> = {};
+      for (const [key, value] of Object.entries(rawOverrides ?? {})) {
+        if (typeof value === "string") overrides[key] = value;
+      }
+      let changed = false;
+      let overridesChanged = false;
       if (String(existing.name) in data) {
         delete data[String(existing.name)];
-        update.run(JSON.stringify(data), nowIso(), record.id);
+        changed = true;
+      }
+      if (String(existing.name) in overrides) {
+        delete overrides[String(existing.name)];
+        overridesChanged = true;
+      }
+      if (changed || overridesChanged) {
+        update.run(JSON.stringify(data), JSON.stringify(overrides), nowIso(), record.id);
       }
     });
   })();
@@ -989,6 +1050,54 @@ export function updateRecord(recordId: string, input: RecordInput): GlobalRecord
       directRecordId: recordId,
       directThrow: true,
     });
+  })();
+
+  const row = db.prepare("SELECT * FROM global_records WHERE id = ?").get(recordId);
+  return mapGlobalRecord(row as Record<string, unknown>);
+}
+
+export function updateRecordOperationOverride(
+  tableId: string,
+  recordId: string,
+  input: RecordOperationOverrideInput,
+): GlobalRecord {
+  const db = getDb();
+  const existing = db
+    .prepare("SELECT * FROM global_records WHERE id = ? AND table_id = ? AND deleted_at IS NULL")
+    .get(recordId, tableId) as Record<string, unknown> | undefined;
+  if (!existing) throw new ApiError(404, "Record tidak ditemukan.");
+
+  const fieldRow = db
+    .prepare("SELECT * FROM global_fields WHERE id = ? AND table_id = ?")
+    .get(input.fieldId, tableId) as Record<string, unknown> | undefined;
+  if (!fieldRow) throw new ApiError(404, "Field tidak ditemukan.");
+  const field = mapField(fieldRow);
+  if (field.type !== "operation") {
+    throw new ApiError(422, "Field ini bukan field operasi.");
+  }
+
+  const code = input.code.trim();
+  validateOperationFieldCandidate({
+    ...field,
+    config: { ...field.config, code },
+  });
+
+  const overrides = parseJson<Record<string, unknown>>(
+    String(existing.operation_overrides ?? "{}"),
+    {},
+  );
+  const nextOverrides: Record<string, string> = {};
+  for (const [key, value] of Object.entries(overrides ?? {})) {
+    if (typeof value === "string") nextOverrides[key] = value;
+  }
+  nextOverrides[field.name] = code;
+
+  db.transaction(() => {
+    db.prepare("UPDATE global_records SET operation_overrides = ? WHERE id = ?").run(
+      JSON.stringify(nextOverrides),
+      recordId,
+    );
+    recomputeOperationsAfterChange([tableId], { directRecordId: recordId, directThrow: true });
   })();
 
   const row = db.prepare("SELECT * FROM global_records WHERE id = ?").get(recordId);
