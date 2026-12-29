@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Blocks,
+  ChevronDown,
   ChevronLeft,
   Database,
   FileText,
@@ -48,11 +49,25 @@ function useActiveLabel(pathname: string): string {
   return match?.label ?? "Ruang Kerja";
 }
 
-export function AppShell({ user, children }: { user: AuthUser; children: ReactNode }) {
+export interface SidebarTableItem {
+  id: string;
+  name: string;
+}
+
+export function AppShell({
+  user,
+  tables = [],
+  children,
+}: {
+  user: AuthUser;
+  tables?: SidebarTableItem[];
+  children: ReactNode;
+}) {
   const pathname = usePathname();
   const router = useRouter();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [tablesOpen, setTablesOpen] = useState(true);
   const activeLabel = useActiveLabel(pathname);
 
   useEffect(() => {
@@ -112,14 +127,108 @@ export function AppShell({ user, children }: { user: AuthUser; children: ReactNo
           </p>
         ) : null}
         <ul className="space-y-0.5">
-          {PRIMARY_NAV.map((item) => (
-            <SidebarLink
-              key={item.href}
-              item={item}
-              pathname={pathname}
-              collapsed={collapsed && !mobile}
-            />
-          ))}
+          {PRIMARY_NAV.map((item) => {
+            if (item.href !== "/app/tables") {
+              return (
+                <SidebarLink
+                  key={item.href}
+                  item={item}
+                  pathname={pathname}
+                  collapsed={collapsed && !mobile}
+                />
+              );
+            }
+            const Icon = item.icon;
+            const isCollapsed = collapsed && !mobile;
+            const active = pathname.startsWith(item.href);
+            const showSubmenu = !isCollapsed && tablesOpen && tables.length > 0;
+            return (
+              <li key={item.href}>
+                <div className="flex items-center gap-0.5">
+                  <Link
+                    href={item.href}
+                    aria-current={active ? "page" : undefined}
+                    title={isCollapsed ? item.label : undefined}
+                    className={cn(
+                      "group relative flex min-w-0 flex-1 items-center rounded-[5px] py-[7px] text-[12.5px] transition-colors",
+                      isCollapsed ? "justify-center px-0" : "gap-2 px-2",
+                      active
+                        ? "bg-warm font-medium text-ink"
+                        : "font-normal text-muted hover:bg-warm/70 hover:text-ink",
+                    )}
+                  >
+                    <Icon
+                      className={cn(
+                        "h-4 w-4 shrink-0",
+                        active ? "text-ink" : "text-faint group-hover:text-muted",
+                      )}
+                      strokeWidth={1.8}
+                    />
+                    {isCollapsed ? (
+                      <span className="pointer-events-none absolute left-full z-50 ml-2 hidden whitespace-nowrap rounded-[4px] bg-ink px-2 py-1 text-[11px] font-medium text-white shadow-[var(--shadow-float)] group-hover:block">
+                        {item.label}
+                      </span>
+                    ) : (
+                      <span className="truncate">{item.label}</span>
+                    )}
+                    {active && !isCollapsed ? (
+                      <span className="ml-auto h-1 w-1 rounded-full bg-brand" aria-hidden />
+                    ) : null}
+                  </Link>
+                  {!isCollapsed && tables.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setTablesOpen((current) => !current)}
+                      aria-label={tablesOpen ? "Sembunyikan daftar tabel" : "Tampilkan daftar tabel"}
+                      aria-expanded={tablesOpen}
+                      className="rounded-[4px] p-1 text-faint hover:bg-warm hover:text-ink"
+                    >
+                      <ChevronDown
+                        className={cn(
+                          "h-3.5 w-3.5 transition-transform",
+                          !tablesOpen && "-rotate-90",
+                        )}
+                      />
+                    </button>
+                  ) : null}
+                </div>
+                {showSubmenu ? (
+                  <ul className="ml-4 mt-0.5 space-y-0.5 border-l border-line pl-2">
+                    {tables.map((table) => {
+                      const href = `/app/tables/${table.id}/data`;
+                      const tableActive =
+                        pathname === `/app/tables/${table.id}` ||
+                        pathname.startsWith(`/app/tables/${table.id}/`);
+                      return (
+                        <li key={table.id}>
+                          <Link
+                            href={href}
+                            aria-current={tableActive ? "page" : undefined}
+                            title={table.name}
+                            className={cn(
+                              "flex items-center gap-1.5 rounded-[4px] px-2 py-[5px] text-[11.5px] transition-colors",
+                              tableActive
+                                ? "bg-warm font-medium text-ink"
+                                : "text-muted hover:bg-warm/70 hover:text-ink",
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                "h-1 w-1 shrink-0 rounded-full",
+                                tableActive ? "bg-brand" : "bg-line-strong/70",
+                              )}
+                              aria-hidden
+                            />
+                            <span className="truncate">{table.name}</span>
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
+              </li>
+            );
+          })}
         </ul>
 
         <div className="my-2.5 h-px bg-line" />

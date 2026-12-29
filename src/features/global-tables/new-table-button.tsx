@@ -36,7 +36,7 @@ export function NewTableButton() {
         return;
       }
       setOpen(false);
-      router.push(`/app/tables/${payload.table.id}`);
+      router.push(`/app/tables/${payload.table.id}/structure`);
       router.refresh();
     } catch {
       setError("Koneksi gagal. Coba lagi.");

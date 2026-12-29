@@ -255,7 +255,7 @@ export function TablesIndex({
                       <ArrowUpRight className="h-3.5 w-3.5 text-faint opacity-0 transition-opacity group-hover:opacity-100" />
                     </div>
                     <Link
-                      href={`/app/tables/${table.id}`}
+                      href={`/app/tables/${table.id}/structure`}
                       className="mt-2.5 block text-[13.5px] font-semibold text-ink after:absolute after:inset-0 focus-visible:outline-none"
                     >
                       {table.name}
