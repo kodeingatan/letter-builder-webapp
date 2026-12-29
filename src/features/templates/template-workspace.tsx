@@ -197,7 +197,7 @@ export function TemplateWorkspace({
         return;
       }
       setDirty(false);
-      toast.success("Template tersimpan", "Versi baru dibuat di riwayat.");
+      toast.success("Documents tersimpan", "Versi baru dibuat di riwayat.");
       router.refresh();
     } catch {
       toast.error("Koneksi gagal", "Periksa jaringan lalu coba lagi.");
@@ -261,11 +261,11 @@ export function TemplateWorkspace({
       const response = await fetch(`/api/templates/${template.id}`, { method: "DELETE" });
       const payload = (await response.json()) as { error?: string };
       if (!response.ok) {
-        toast.error(payload.error ?? "Gagal menghapus template.");
+        toast.error(payload.error ?? "Gagal menghapus Documents.");
         return;
       }
-      toast.success("Template dihapus");
-      router.push("/app/templates");
+      toast.success("Documents dihapus");
+      router.push("/app/documents");
     } finally {
       setDeleting(false);
     }
@@ -278,7 +278,7 @@ export function TemplateWorkspace({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: "Template baru",
+          name: "Documents baru",
           description: "",
           content: {
             version: 1,
@@ -295,10 +295,10 @@ export function TemplateWorkspace({
       });
       const payload = (await response.json()) as { template?: TemplateRecord; error?: string };
       if (!response.ok || !payload.template) {
-        toast.error(payload.error ?? "Gagal membuat template.");
+        toast.error(payload.error ?? "Gagal membuat Documents.");
         return;
       }
-      router.push(`/app/templates/${payload.template.id}`);
+      router.push(`/app/documents/${payload.template.id}`);
       router.refresh();
     } finally {
       setCreating(false);
@@ -315,7 +315,7 @@ export function TemplateWorkspace({
 
   const canExport = () => {
     if (!dirty) return true;
-    toast.error("Perubahan belum disimpan", "Klik Simpan sebelum mengekspor template.");
+    toast.error("Perubahan belum disimpan", "Klik Simpan sebelum mengekspor Documents.");
     return false;
   };
 
@@ -331,11 +331,11 @@ export function TemplateWorkspace({
       }
       const blob = await response.blob();
       const baseName =
-        (name || "template")
+        (name || "Documents")
           .replace(/[\\/:*?"<>|]+/g, "-")
           .replace(/\s+/g, "-")
           .replace(/-+/g, "-")
-          .replace(/^-|-$/g, "") || "template";
+          .replace(/^-|-$/g, "") || "Documents";
       downloadBlob(blob, `${baseName}.docx`);
       toast.success("DOCX diunduh", "Buka di Word untuk penyesuaian akhir.");
     } catch {
@@ -359,8 +359,8 @@ export function TemplateWorkspace({
             {dirty ? <Badge tone="amber">Belum disimpan</Badge> : null}
           </span>
         }
-        description={description || "Dokumen template — variabel, loop, dan kondisi dievaluasi saat surat dibuat."}
-        breadcrumb={<span>Templates / {template.name}</span>}
+        description={description || "Documents — variabel, loop, dan kondisi dievaluasi saat surat dibuat."}
+        breadcrumb={<span>Documents / {template.name}</span>}
         actions={
           <>
             <Button size="sm" variant="ghost" onClick={() => setDrawerOpen(true)}>
@@ -401,7 +401,7 @@ export function TemplateWorkspace({
                 triggerClassName="rounded-[5px] p-1.5 hover:bg-warm"
                 items={[
                   {
-                    label: "Duplikat template",
+                    label: "Duplikat Documents",
                     icon: Copy,
                     onSelect: async () => {
                       const response = await fetch(`/api/templates/${template.id}/duplicate`, {
@@ -409,15 +409,15 @@ export function TemplateWorkspace({
                       });
                       const payload = (await response.json()) as { template?: { id: string }; error?: string };
                       if (!response.ok || !payload.template) {
-                        toast.error(payload.error ?? "Gagal menduplikasi template.");
+                        toast.error(payload.error ?? "Gagal menduplikasi Documents.");
                         return;
                       }
-                      router.push(`/app/templates/${payload.template.id}`);
+                      router.push(`/app/documents/${payload.template.id}`);
                       router.refresh();
                     },
                   },
                   {
-                    label: "Hapus template",
+                    label: "Hapus Documents",
                     icon: Trash2,
                     danger: true,
                     separatorBefore: true,
@@ -447,8 +447,8 @@ export function TemplateWorkspace({
         allowLayout
         documentInfo={{
           author: "Administrator",
-          fileName: `${name || "Template"}.docx`,
-          filePath: `/app/templates/${template.id}`,
+          fileName: `${name || "Documents"}.docx`,
+          filePath: `/app/documents/${template.id}`,
           title: name || template.name,
         }}
         components={insertableComponents}
@@ -458,7 +458,7 @@ export function TemplateWorkspace({
           setConnections(next);
           setDirty(true);
         }}
-        placeholder="Tulis konten template..."
+        placeholder="Tulis konten Documents..."
         ariaLabel={`Konten ${name}`}
         readOnly={!canEdit}
       />
@@ -466,11 +466,11 @@ export function TemplateWorkspace({
       <RightDrawer
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
-        title="Templates"
-        subtitle={`${templates.length} template`}
+        title="Documents"
+        subtitle={`${templates.length} Documents`}
         filters={
           <div className="flex flex-col gap-2">
-            <SearchInput value={query} onChange={setQuery} placeholder="Cari template…" />
+            <SearchInput value={query} onChange={setQuery} placeholder="Cari Documents…" />
             <div className="flex items-center justify-between gap-2">
               <Tabs
                 value={usage}
@@ -503,12 +503,12 @@ export function TemplateWorkspace({
             disabled={!canEdit}
           >
             <FilePlus2 className="h-3.5 w-3.5" />
-            Template baru
+            Documents baru
           </Button>
         }
       >
         {filtered.length === 0 ? (
-          <DrawerEmpty>Tidak ada template yang cocok.</DrawerEmpty>
+          <DrawerEmpty>Tidak ada Documents yang cocok.</DrawerEmpty>
         ) : (
           filtered.map((item) => (
             <DrawerItem
@@ -516,7 +516,7 @@ export function TemplateWorkspace({
               active={item.id === template.id}
               onClick={() => {
                 if (item.id === template.id) return;
-                navigateTo(`/app/templates/${item.id}`);
+                navigateTo(`/app/documents/${item.id}`);
               }}
               title={item.name}
               meta={`${formatRelative(item.updatedAt)} · ${item.usageCount} administrasi`}
@@ -528,7 +528,7 @@ export function TemplateWorkspace({
       <Dialog
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
-        title="Pengaturan template"
+        title="Pengaturan Documents"
         size="sm"
         footer={
           <Button
@@ -544,7 +544,7 @@ export function TemplateWorkspace({
       >
         <div className="flex flex-col gap-3">
           <TextField
-            label="Nama template"
+            label="Nama Documents"
             value={name}
             onChange={(event) => setName(event.target.value)}
             maxLength={100}
@@ -576,7 +576,7 @@ export function TemplateWorkspace({
             icon={<Clock className="h-4 w-4" />}
             compact
             title="Belum ada versi"
-            description="Simpan template untuk membuat versi pertama."
+            description="Simpan Documents untuk membuat versi pertama."
           />
         ) : (
           <div className="max-h-[420px] divide-y divide-line overflow-y-auto">
@@ -611,7 +611,7 @@ export function TemplateWorkspace({
       <ConfirmDialog
         open={Boolean(pendingHref)}
         title="Tinggalkan perubahan?"
-        description="Perubahan template yang belum disimpan akan hilang."
+        description="Perubahan Documents yang belum disimpan akan hilang."
         confirmLabel="Tinggalkan"
         destructive
         onConfirm={() => {
@@ -623,9 +623,9 @@ export function TemplateWorkspace({
 
       <ConfirmDialog
         open={deleteOpen}
-        title="Hapus template?"
-        description="Template yang dipakai administrasi tidak dapat dihapus. Tindakan ini permanen."
-        confirmLabel="Hapus template"
+        title="Hapus Documents?"
+        description="Documents yang dipakai administrasi tidak dapat dihapus. Tindakan ini permanen."
+        confirmLabel="Hapus Documents"
         destructive
         loading={deleting}
         onConfirm={remove}

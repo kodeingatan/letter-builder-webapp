@@ -94,7 +94,7 @@ export function updateTemplate(
   userId: string | null,
 ): TemplateRecord {
   const existing = getTemplate(templateId);
-  if (!existing) throw new ApiError(404, "Template tidak ditemukan.");
+  if (!existing) throw new ApiError(404, "Documents tidak ditemukan.");
 
   const content = validateDocument(input.content);
   const page = validatePage(input.page ?? existing.page);
@@ -114,7 +114,7 @@ export function updateTemplate(
 
 export function duplicateTemplate(templateId: string): TemplateRecord {
   const existing = getTemplate(templateId);
-  if (!existing) throw new ApiError(404, "Template tidak ditemukan.");
+  if (!existing) throw new ApiError(404, "Documents tidak ditemukan.");
 
   const id = createId("tpl");
   const name = `${existing.name} (salinan)`;
@@ -149,7 +149,7 @@ export function deleteTemplate(templateId: string): void {
   if (steps.length > 0) {
     throw new ApiError(
       409,
-      "Template masih dipakai pada administrasi berikut.",
+      "Documents masih dipakai pada administrasi berikut.",
       steps.map((step) => ({ name: step.administrasi })),
     );
   }
@@ -176,7 +176,7 @@ export function deleteTemplatesMany(ids: string[]): number {
     const names = used.map((row) => row.template);
     throw new ApiError(
       409,
-      `Template masih dipakai pada administrasi: ${names.join(", ")}. Lepas dari administrasi terlebih dahulu.`,
+      `Documents masih dipakai pada administrasi: ${names.join(", ")}. Lepas dari administrasi terlebih dahulu.`,
       { templates: names },
     );
   }

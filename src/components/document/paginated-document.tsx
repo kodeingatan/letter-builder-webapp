@@ -220,9 +220,9 @@ export function PaginatedDocument({
     totalPages: renderedPages.length,
     info: {
       author: "Administrator",
-      fileName: "Template.docx",
-      filePath: "/app/templates",
-      title: "Template",
+      fileName: "Documents.docx",
+      filePath: "/app/documents",
+      title: "Documents",
     },
     styleRef: "Judul bab",
   };

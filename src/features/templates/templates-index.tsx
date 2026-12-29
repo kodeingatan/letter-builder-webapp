@@ -79,7 +79,7 @@ export function TemplatesIndex({
       const count = payload.deleted ?? selectedIds.length;
       setSelected(new Set());
       setDeleteOpen(false);
-      toast.success(`${count} template dihapus`);
+      toast.success(`${count} Documents dihapus`);
       router.refresh();
     } finally {
       setDeleting(false);
@@ -89,7 +89,7 @@ export function TemplatesIndex({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
-        title="Templates"
+        title="Documents"
         description="Dokumen lengkap yang menyusun teks, variabel, dan component. Dipakai oleh step administrasi."
         actions={<NewTemplateButton />}
       />
@@ -98,8 +98,8 @@ export function TemplatesIndex({
         {templates.length === 0 ? (
           <EmptyState
             icon={<FileText className="h-4 w-4" />}
-            title="Belum ada template"
-            description="Buat template pertama, lalu susun kop surat, isi, dan blok tanda tangan."
+            title="Belum ada Documents"
+            description="Buat Documents pertama, lalu susun kop surat, isi, dan blok tanda tangan."
             action={<NewTemplateButton />}
           />
         ) : (
@@ -118,7 +118,7 @@ export function TemplatesIndex({
                   indeterminate={someSelected}
                   disabled={selectableIds.length === 0}
                   onChange={toggleAll}
-                  ariaLabel="Pilih semua template yang belum dipakai"
+                  ariaLabel="Pilih semua Documents yang belum dipakai"
                   className="py-0.5 text-[12px] font-medium text-ink"
                   label={
                     <>
@@ -144,8 +144,8 @@ export function TemplatesIndex({
                 ) : (
                   <span className="ml-auto text-[11px] text-faint">
                     {selectableIds.length === 0
-                      ? "Semua template sedang dipakai."
-                      : "Pilih template untuk menghapus sekaligus."}
+                      ? "Semua Documents sedang dipakai."
+                      : "Pilih Documents untuk menghapus sekaligus."}
                   </span>
                 )}
               </div>
@@ -171,13 +171,13 @@ export function TemplatesIndex({
                             checked={isSelected}
                             disabled={used}
                             onChange={() => toggleSelected(template.id)}
-                            ariaLabel={`Pilih template ${template.name}`}
+                            ariaLabel={`Pilih Documents ${template.name}`}
                             title={
                               used
-                                ? "Template yang dipakai administrasi tidak dapat dihapus"
+                                ? "Documents yang dipakai administrasi tidak dapat dihapus"
                                 : isSelected
                                   ? "Batalkan pilihan"
-                                  : "Pilih template"
+                                  : "Pilih Documents"
                             }
                             className="relative z-10"
                           />
@@ -194,7 +194,7 @@ export function TemplatesIndex({
                     </div>
                     <div>
                       <Link
-                        href={`/app/templates/${template.id}`}
+                        href={`/app/documents/${template.id}`}
                         className="text-[13.5px] font-semibold text-ink after:absolute after:inset-0 focus-visible:outline-none"
                       >
                         {template.name}
@@ -216,9 +216,9 @@ export function TemplatesIndex({
 
       <ConfirmDialog
         open={deleteOpen}
-        title="Hapus template terpilih?"
-        description={`${selectedIds.length} template beserta riwayat versinya akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.`}
-        confirmLabel={`Hapus ${selectedIds.length} template`}
+        title="Hapus Documents terpilih?"
+        description={`${selectedIds.length} Documents beserta riwayat versinya akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.`}
+        confirmLabel={`Hapus ${selectedIds.length} Documents`}
         destructive
         loading={deleting}
         onConfirm={deleteSelected}

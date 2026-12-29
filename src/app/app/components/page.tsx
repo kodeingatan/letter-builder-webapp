@@ -37,7 +37,7 @@ export default async function ComponentsPage() {
           <EmptyState
             icon={<Blocks className="h-4 w-4" />}
             title="Belum ada component"
-            description="Component memungkinkan satu blok dipakai di banyak template tanpa duplikasi."
+            description="Component memungkinkan satu blok dipakai di banyak Documents tanpa duplikasi."
             action={canEdit ? <NewComponentButton /> : null}
           />
         ) : (
@@ -53,7 +53,7 @@ export default async function ComponentsPage() {
                     {component.category}
                   </Badge>
                   <span className="text-[10.5px] text-faint">
-                    {component.usageCount} template
+                    {component.usageCount} Documents
                   </span>
                 </div>
                 <h2 className="mt-2.5 text-[13px] font-semibold text-ink">{component.name}</h2>

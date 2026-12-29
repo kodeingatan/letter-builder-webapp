@@ -486,7 +486,7 @@ export function SuratWizard({
                   onSelect: () => void persist({ version: true }),
                 },
                 {
-                  label: "Reset isi ke template",
+                  label: "Reset isi ke Documents",
                   icon: RotateCcw,
                   disabled: readOnly || !overrides[activeStepId],
                   onSelect: () => setResetOverrideOpen(true),
@@ -577,14 +577,14 @@ export function SuratWizard({
               <div className="rounded-[10px] border border-line bg-canvas p-8 text-center">
                 <p className="text-[13px] font-medium text-ink">Belum ada step dokumen</p>
                 <p className="mt-1 text-[12px] text-muted">
-                  Tambahkan step dan template pada administrasi terlebih dahulu.
+                  Tambahkan step dan Documents pada administrasi terlebih dahulu.
                 </p>
               </div>
             ) : mode === "edit" && !readOnly ? (
               <div className="flex h-[78vh] min-h-[520px] flex-col overflow-hidden rounded-[10px] border border-line bg-canvas">
                 <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-amber-50/60 px-3 py-1.5">
                   <p className="text-[11px] text-amber-800">
-                    Mengubah isi khusus surat ini — template tidak berubah.
+                    Mengubah isi khusus surat ini — Documents tidak berubah.
                   </p>
                   <Button
                     size="xs"
@@ -640,7 +640,7 @@ export function SuratWizard({
                   <div className="flex w-full items-center justify-between gap-2 rounded-[6px] border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
                     <span className="flex items-center gap-1.5">
                       <AlertTriangle className="h-3.5 w-3.5" />
-                      Isi step ini diubah dari template asli.
+                      Isi step ini diubah dari Documents asli.
                     </span>
                     {readOnly || !canAdmin ? null : (
                       <button
@@ -835,7 +835,7 @@ export function SuratWizard({
               <dl className="grid grid-cols-[88px_1fr] gap-y-1">
                 <dt className="text-faint">Administrasi</dt>
                 <dd className="truncate">{administrasi.name}</dd>
-                <dt className="text-faint">Template</dt>
+                <dt className="text-faint">Documents</dt>
                 <dd className="truncate">{activeStep?.templateName ?? "—"}</dd>
                 <dt className="text-faint">Tanggal surat</dt>
                 <dd>{formatDate(data.tanggal)}</dd>
@@ -965,7 +965,7 @@ export function SuratWizard({
           });
           await persist({ stepId: activeStep.id, override: null });
           setResetOverrideOpen(false);
-          toast.success("Isi step dikembalikan ke template");
+          toast.success("Isi step dikembalikan ke Documents");
         }}
         onClose={() => setResetOverrideOpen(false)}
       />

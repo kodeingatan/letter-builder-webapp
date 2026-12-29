@@ -30,7 +30,7 @@ const PRIMARY_NAV = [
   { href: "/app", label: "Ringkasan", icon: LayoutDashboard, exact: true },
   { href: "/app/tables", label: "Global Tables", icon: Table2 },
   { href: "/app/components", label: "Components", icon: Blocks },
-  { href: "/app/templates", label: "Templates", icon: FileText },
+  { href: "/app/documents", label: "Documents", icon: FileText },
   { href: "/app/administrasi", label: "Administrasi", icon: Workflow },
   { href: "/app/surat", label: "Surat", icon: Send },
 ];

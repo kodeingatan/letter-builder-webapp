@@ -53,14 +53,14 @@ export default async function DashboardPage() {
       href: "/app/components",
     },
     {
-      label: "Buat template",
+      label: "Buat Documents",
       detail: "Desain dokumen dengan variabel dinamis.",
       done: templates.length > 0,
-      href: "/app/templates",
+      href: "/app/documents",
     },
     {
       label: "Aktifkan administrasi",
-      detail: "Gabungkan beberapa template menjadi alur.",
+      detail: "Gabungkan beberapa Documents menjadi alur.",
       done: administrasi.some((item) => item.status === "active"),
       href: "/app/administrasi",
     },
@@ -75,7 +75,7 @@ export default async function DashboardPage() {
   const progress = Math.round((completedSteps / steps.length) * 100);
 
   const stats = [
-    { label: "Template", value: templates.length, icon: FileText, href: "/app/templates" },
+    { label: "Documents", value: templates.length, icon: FileText, href: "/app/documents" },
     { label: "Administrasi", value: administrasi.length, icon: Workflow, href: "/app/administrasi" },
     { label: "Surat", value: letters.length, icon: Send, href: "/app/surat" },
     { label: "Baris data", value: recordCount, icon: Table2, href: "/app/tables" },
@@ -92,16 +92,16 @@ export default async function DashboardPage() {
             Selamat datang, {user?.name.split(" ")[0] ?? "Rekan"}
           </h1>
           <p className="mt-1 max-w-xl text-[12.5px] leading-relaxed text-muted">
-            Susun data, template, dan alur administrasi sekali — terbitkan surat tanpa menyalin ulang.
+            Susun data, Documents, dan alur administrasi sekali — terbitkan surat tanpa menyalin ulang.
           </p>
         </div>
         <div className="flex items-center gap-1.5">
           <Link
-            href="/app/templates"
+            href="/app/documents"
             className="inline-flex h-8 items-center gap-1.5 rounded-[5px] border border-line bg-canvas px-2.5 text-[12.5px] font-medium text-muted transition-colors hover:bg-warm hover:text-ink"
           >
             <PenLine className="h-3.5 w-3.5" />
-            Template
+            Documents
           </Link>
           <Link
             href="/app/surat"
@@ -133,7 +133,7 @@ export default async function DashboardPage() {
                   ? `${drafts.length} draft · ${completed.length} selesai`
                   : stat.label === "Administrasi"
                     ? `${administrasi.filter((item) => item.status === "active").length} aktif`
-                    : stat.label === "Template"
+                    : stat.label === "Documents"
                       ? "Siap dipakai"
                       : `${tables.length} tabel`}
               </p>
@@ -264,7 +264,7 @@ export default async function DashboardPage() {
                 {[
                   { label: "Tabel", href: "/app/tables", icon: Table2 },
                   { label: "Component", href: "/app/components", icon: Blocks },
-                  { label: "Template", href: "/app/templates", icon: FileText },
+                  { label: "Documents", href: "/app/documents", icon: FileText },
                   { label: "Administrasi", href: "/app/administrasi", icon: Workflow },
                 ].map((item) => (
                   <Link
@@ -278,7 +278,7 @@ export default async function DashboardPage() {
                 ))}
               </div>
               <p className="mt-2 text-[10.5px] leading-relaxed text-faint">
-                {pluralize(templates.length, "template")} · {pluralize(administrasi.length, "alur")} ·{" "}
+                {pluralize(templates.length, "document")} · {pluralize(administrasi.length, "alur")} ·{" "}
                 {pluralize(letters.length, "surat")}
               </p>
             </section>

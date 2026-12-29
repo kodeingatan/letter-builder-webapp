@@ -47,9 +47,9 @@ export interface HeaderFooterInfo {
 
 export const DEFAULT_HEADER_FOOTER_INFO: HeaderFooterInfo = {
   author: "Administrator",
-  fileName: "Template.docx",
-  filePath: "/app/templates",
-  title: "Template",
+  fileName: "Documents.docx",
+  filePath: "/app/documents",
+  title: "Documents",
 };
 
 const HF_CONTENT_CLASS =

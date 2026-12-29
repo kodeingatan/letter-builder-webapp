@@ -407,7 +407,7 @@ export function updateTableStructure(
 export interface TableDependency {
   id: string;
   name: string;
-  kind: "Component" | "Template" | "Administrasi" | "Operasi" | "Relasi";
+  kind: "Component" | "Documents" | "Administrasi" | "Operasi" | "Relasi";
 }
 
 export function getTableDependencies(tableId: string): TableDependency[] {
@@ -426,7 +426,7 @@ export function getTableDependencies(tableId: string): TableDependency[] {
     .prepare("SELECT id, name FROM templates WHERE content LIKE ?")
     .all(like) as Array<{ id: string; name: string }>;
   templates.forEach((row) =>
-    dependencies.push({ id: row.id, name: row.name, kind: "Template" }),
+    dependencies.push({ id: row.id, name: row.name, kind: "Documents" }),
   );
 
   const administrasi = db

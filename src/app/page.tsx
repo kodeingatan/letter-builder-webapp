@@ -23,7 +23,7 @@ const FEATURES = [
   {
     icon: Blocks,
     title: "Components reusable",
-    body: "Kop surat, blok tanda tangan, dan tabel dinamis disusun sekali lalu dipakai lintas template sebagai referensi, bukan salinan.",
+    body: "Kop surat, blok tanda tangan, dan tabel dinamis disusun sekali lalu dipakai lintas Documents sebagai referensi, bukan salinan.",
   },
   {
     icon: MousePointerClick,
@@ -50,7 +50,7 @@ const FEATURES = [
 const LAYERS = [
   { label: "Global Tables", icon: Table2 },
   { label: "Components", icon: Blocks },
-  { label: "Templates", icon: FileText },
+  { label: "Documents", icon: FileText },
   { label: "Administrasi", icon: Workflow },
   { label: "Surat", icon: Layers },
 ];
@@ -110,7 +110,7 @@ export default function LandingPage() {
                   dalam hitungan menit.
                 </h1>
                 <p className="mt-5 max-w-[480px] text-[15px] leading-relaxed text-muted">
-                  Aksara menyatukan data, komponen, template, dan alur administrasi. Operator
+                  Aksara menyatukan data, komponen, Documents, dan alur administrasi. Operator
                   cukup menggeser baris data — seluruh isi dokumen berubah, siap cetak dan diunduh.
                 </p>
                 <div className="mt-7 flex flex-wrap items-center gap-2.5">
@@ -204,7 +204,7 @@ export default function LandingPage() {
                   Lima lapisan, satu mesin render.
                 </h2>
                 <p className="mt-3 max-w-md text-[14px] leading-relaxed text-muted">
-                  Data mengalir dari tabel ke komponen, komponen dipakai template, template
+                  Data mengalir dari tabel ke komponen, komponen dipakai Documents, Documents
                   dirangkai menjadi administrasi, lalu menjadi surat nyata. Preview, cetak, dan
                   ekspor membaca model yang sama.
                 </p>
@@ -261,7 +261,7 @@ export default function LandingPage() {
                   Lihat sendiri bagaimana satu baris data mengubah seluruh dokumen.
                 </h2>
                 <p className="mt-3 text-[13.5px] leading-relaxed text-white/55">
-                  Ruang kerja demo sudah berisi data pegawai, template, dan paket SPPD lengkap.
+                  Ruang kerja demo sudah berisi data pegawai, Documents, dan paket SPPD lengkap.
                 </p>
               </div>
               <div className="flex flex-col gap-2">
@@ -332,7 +332,7 @@ function ProductMock() {
               </span>
               <span className="text-[9px] font-semibold text-ink">Aksara</span>
             </div>
-            {["Ringkasan", "Global Tables", "Components", "Templates", "Administrasi", "Surat"].map(
+            {["Ringkasan", "Global Tables", "Components", "Documents", "Administrasi", "Surat"].map(
               (item, index) => (
                 <div
                   key={item}

@@ -102,7 +102,7 @@ export function deleteComponent(componentId: string): void {
     .all(`%${componentId}%`) as Array<{ id: string; name: string }>;
 
   if (usedBy.length > 0) {
-    throw new ApiError(409, "Component masih dipakai template berikut.", usedBy);
+    throw new ApiError(409, "Component masih dipakai Documents berikut.", usedBy);
   }
   db.prepare("DELETE FROM components WHERE id = ?").run(componentId);
 }

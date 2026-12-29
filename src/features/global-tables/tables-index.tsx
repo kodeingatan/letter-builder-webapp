@@ -286,7 +286,7 @@ export function TablesIndex({
             Field tabel dipakai sebagai variabel{" "}
             <code className="rounded bg-canvas px-1">{"{{pegawai.nama}}"}</code> atau{" "}
             <code className="rounded bg-canvas px-1">{"{{nama}}"}</code> di dalam loop. Nama field
-            sebaiknya tidak diubah setelah template memakainya, kecuali ekspresi ikut diperbarui.
+            sebaiknya tidak diubah setelah Documents memakainya, kecuali ekspresi ikut diperbarui.
             Import Excel membuat tabel dari setiap sheet; export beberapa tabel menghasilkan satu
             sheet per tabel.
           </p>

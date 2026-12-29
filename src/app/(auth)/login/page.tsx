@@ -46,7 +46,7 @@ export default async function LoginPage() {
             seluruh surat selesai.
           </h1>
           <p className="mt-4 max-w-sm text-[14px] leading-relaxed text-white/60">
-            Data pegawai, komponen surat, template, dan alur administrasi terhubung dalam satu
+            Data pegawai, komponen surat, Documents, dan alur administrasi terhubung dalam satu
             mesin render deterministik.
           </p>
 

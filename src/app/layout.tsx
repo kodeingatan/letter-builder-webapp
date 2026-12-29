@@ -8,7 +8,7 @@ export const metadata: Metadata = {
     template: "%s · Aksara",
   },
   description:
-    "Aksara menghubungkan data pegawai, komponen surat, template, dan alur administrasi menjadi surat dinas yang siap cetak, PDF, dan DOCX.",
+    "Aksara menghubungkan data pegawai, komponen surat, Documents, dan alur administrasi menjadi surat dinas yang siap cetak, PDF, dan DOCX.",
   applicationName: "Aksara",
   keywords: ["surat dinas", "mail merge", "template dokumen", "administrasi", "persuratan"],
   authors: [{ name: "Aksara" }],

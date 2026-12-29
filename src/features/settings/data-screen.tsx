@@ -131,7 +131,7 @@ export function DataScreen({
           { label: "Tabel", value: counts.tables },
           { label: "Baris", value: counts.records },
           { label: "Component", value: counts.components },
-          { label: "Template", value: counts.templates },
+          { label: "Documents", value: counts.templates },
           { label: "Surat", value: counts.letters },
         ].map((item) => (
           <div key={item.label} className="rounded-[8px] border border-line bg-canvas px-3 py-2">
@@ -145,7 +145,7 @@ export function DataScreen({
 
       <SectionCard
         title="Ekspor cadangan"
-        description="Satu berkas JSON berisi tabel, component, template, administrasi, surat, dan pengaturan."
+        description="Satu berkas JSON berisi tabel, component, Documents, administrasi, surat, dan pengaturan."
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="max-w-xl text-[11.5px] leading-relaxed text-muted">
@@ -199,7 +199,7 @@ export function DataScreen({
 
       <SectionCard
         title="Reset ruang kerja"
-        description="Menghapus semua tabel, template, administrasi, dan surat. Akun pengguna tetap tersimpan."
+        description="Menghapus semua tabel, Documents, administrasi, dan surat. Akun pengguna tetap tersimpan."
         className="border-danger/30"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -250,7 +250,7 @@ export function DataScreen({
               <dd className="text-right text-ink">{importFile.summary.tables}</dd>
               <dt className="text-muted">Baris data</dt>
               <dd className="text-right text-ink">{importFile.summary.records}</dd>
-              <dt className="text-muted">Template</dt>
+              <dt className="text-muted">Documents</dt>
               <dd className="text-right text-ink">{importFile.summary.templates}</dd>
               <dt className="text-muted">Surat</dt>
               <dd className="text-right text-ink">{importFile.summary.letters}</dd>

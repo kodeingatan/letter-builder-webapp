@@ -55,8 +55,8 @@ export default async function PrintTemplatePage({
       <style>{`@page { size: ${width}mm ${height}mm; margin: 0; }`}</style>
       <PrintToolbar
         title={template.name}
-        subtitle={template.description || "Template dokumen"}
-        backHref={`/app/templates/${template.id}`}
+        subtitle={template.description || "Dokumen"}
+        backHref={`/app/documents/${template.id}`}
         autoPrint={print === "1"}
       />
       <div className="mx-auto flex w-full max-w-[900px] flex-col items-center gap-6 px-2 py-6 print:gap-0 print:p-0">
@@ -68,9 +68,9 @@ export default async function PrintTemplatePage({
             totalPages: 1,
             info: {
               author: "Administrator",
-              fileName: `${template.name || "Template"}.docx`,
-              filePath: `/app/templates/${template.id}`,
-              title: template.name || "Template",
+              fileName: `${template.name || "Documents"}.docx`,
+              filePath: `/app/documents/${template.id}`,
+              title: template.name || "Documents",
             },
             styleRef: "Judul bab",
           }}

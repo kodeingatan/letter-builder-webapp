@@ -283,7 +283,7 @@ export function getSuratWorkspace(suratId: string): SuratWorkspacePayload | null
     name: String(row.name),
     position: Number(row.position),
     templateId: row.template_id ? String(row.template_id) : null,
-    templateName: row.template_name ? String(row.template_name) : "Template tidak tersedia",
+    templateName: row.template_name ? String(row.template_name) : "Documents tidak tersedia",
     content: parseJson<DocumentContent>(row.template_content as string, { version: 1, blocks: [] }),
     page: parseJson<PageConfig>(row.template_page as string, DEFAULT_PAGE),
     overrideContent: row.override_content

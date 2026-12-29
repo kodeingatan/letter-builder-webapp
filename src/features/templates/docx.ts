@@ -288,9 +288,9 @@ export async function templateToDocx(
   }
   const info: HeaderFooterDocxInfo = {
     author: "Administrator",
-    fileName: `${template.name || "Template"}.docx`,
-    filePath: `/app/templates/${template.id}`,
-    title: template.name || "Template",
+    fileName: `${template.name || "Documents"}.docx`,
+    filePath: `/app/documents/${template.id}`,
+    title: template.name || "Documents",
     styleRef: "Judul bab",
   };
   const document = new Document({

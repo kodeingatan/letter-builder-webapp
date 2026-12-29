@@ -30,7 +30,7 @@ export function NewTemplateButton({ variant = "primary" }: { variant?: "primary"
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: "Template baru",
+          name: "Documents baru",
           description: "",
           content: EMPTY_DOCUMENT,
           page: DEFAULT_PAGE,
@@ -38,10 +38,10 @@ export function NewTemplateButton({ variant = "primary" }: { variant?: "primary"
       });
       const payload = (await response.json()) as { template?: { id: string }; error?: string };
       if (!response.ok || !payload.template) {
-        toast.error(payload.error ?? "Gagal membuat template.");
+        toast.error(payload.error ?? "Gagal membuat Documents.");
         return;
       }
-      router.push(`/app/templates/${payload.template.id}`);
+      router.push(`/app/documents/${payload.template.id}`);
       router.refresh();
     } catch {
       toast.error("Koneksi gagal", "Periksa jaringan lalu coba lagi.");
@@ -53,7 +53,7 @@ export function NewTemplateButton({ variant = "primary" }: { variant?: "primary"
   return (
     <Button size="sm" variant={variant} onClick={create} loading={loading}>
       <FilePlus2 className="h-3.5 w-3.5" />
-      Template baru
+      Documents baru
     </Button>
   );
 }

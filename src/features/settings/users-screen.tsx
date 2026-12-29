@@ -108,7 +108,7 @@ export function UsersScreen({
         </table>
         <div className="flex items-start gap-2 border-t border-line bg-warm/40 px-3.5 py-2 text-[10.5px] leading-relaxed text-faint">
           <ShieldCheck className="mt-0.5 h-3 w-3 shrink-0" />
-          Operator tidak dapat menghapus surat, memulihkan versi, atau mengubah template dan tabel.
+          Operator tidak dapat menghapus surat, memulihkan versi, atau mengubah Documents dan tabel.
           Minimal satu admin harus tetap ada.
         </div>
       </SectionCard>

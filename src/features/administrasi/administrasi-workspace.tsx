@@ -478,9 +478,9 @@ export function AdministrasiWorkspace({
                       }}
                       disabled={!canEdit}
                       className="h-7 min-w-[160px] flex-1 text-[12px]"
-                      aria-label="Template step"
+                      aria-label="Documents step"
                     >
-                      <option value="">Pilih template</option>
+                      <option value="">Pilih Documents</option>
                       {templates.map((template) => (
                         <option key={template.id} value={template.id}>
                           {template.name}

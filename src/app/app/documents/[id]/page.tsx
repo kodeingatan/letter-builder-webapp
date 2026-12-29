@@ -21,7 +21,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { id } = await params;
   const template = getTemplate(id);
-  return { title: template?.name ?? "Template" };
+  return { title: template?.name ?? "Documents" };
 }
 
 export default async function TemplateEditorPage({

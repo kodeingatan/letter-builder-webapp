@@ -11,7 +11,7 @@ function safeName(value: string): string {
       .replace(/[\\/:*?"<>|\s]+/g, "-")
       .replace(/-+/g, "-")
       .replace(/^-|-$/g, "")
-      .slice(0, 80) || "template"
+      .slice(0, 80) || "document"
   );
 }
 
@@ -20,7 +20,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     await requireUser();
     const { id } = await context.params;
     const template = getTemplate(id);
-    if (!template) throw new ApiError(404, "Template tidak ditemukan.");
+    if (!template) throw new ApiError(404, "Documents tidak ditemukan.");
 
     const url = new URL(request.url);
     const format = url.searchParams.get("format");

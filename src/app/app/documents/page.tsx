@@ -3,7 +3,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { listTemplates } from "@/features/templates/server";
 import { TemplatesIndex } from "@/features/templates/templates-index";
 
-export const metadata: Metadata = { title: "Templates" };
+export const metadata: Metadata = { title: "Documents" };
 export const dynamic = "force-dynamic";
 
 export default async function TemplatesPage() {

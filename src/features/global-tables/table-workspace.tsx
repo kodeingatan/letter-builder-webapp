@@ -2998,7 +2998,7 @@ export function TableWorkspace({
 
         title={`Hapus tabel ${name}?`}
 
-        description="Seluruh field, baris, dan referensi akan dihapus. Tabel yang masih dipakai component, template, atau administrasi akan ditolak."
+        description="Seluruh field, baris, dan referensi akan dihapus. Tabel yang masih dipakai component, Documents, atau administrasi akan ditolak."
 
         confirmLabel="Hapus tabel"
 

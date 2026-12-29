@@ -147,7 +147,7 @@ export function ComponentWorkspace({
         return;
       }
       setDirty(false);
-      toast.success("Component tersimpan", "Semua template yang memakainya ikut diperbarui.");
+      toast.success("Component tersimpan", "Semua Documents yang memakainya ikut diperbarui.");
       router.refresh();
     } finally {
       setSaving(false);
@@ -185,7 +185,7 @@ export function ComponentWorkspace({
           <span className="flex items-center gap-2">
             {name}
             {dirty ? <Badge tone="amber">Belum disimpan</Badge> : null}
-            <Badge tone="neutral">{usageCount} template</Badge>
+            <Badge tone="neutral">{usageCount} Documents</Badge>
           </span>
         }
         description={description || "Blok dokumen reusable."}
@@ -322,7 +322,7 @@ export function ComponentWorkspace({
       <ConfirmDialog
         open={deleteOpen}
         title="Hapus component?"
-        description="Component yang sedang dipakai template tidak dapat dihapus."
+        description="Component yang sedang dipakai Documents tidak dapat dihapus."
         confirmLabel="Hapus component"
         destructive
         loading={deleting}

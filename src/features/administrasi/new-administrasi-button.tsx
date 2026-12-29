@@ -40,7 +40,7 @@ export function NewAdministrasiButton({
       return;
     }
     if (!templateId) {
-      setError("Pilih template untuk step pertama.");
+      setError("Pilih Documents untuk step pertama.");
       return;
     }
     setLoading(true);
@@ -112,13 +112,13 @@ export function NewAdministrasiButton({
             autoFocus
           />
           <div>
-            <label className="text-[12px] font-medium text-muted">Template step pertama</label>
+            <label className="text-[12px] font-medium text-muted">Documents step pertama</label>
             <Select
               value={templateId}
               onChange={(event) => setTemplateId(event.target.value)}
               className="mt-1.5"
             >
-              {options.length === 0 ? <option value="">Belum ada template</option> : null}
+              {options.length === 0 ? <option value="">Belum ada Documents</option> : null}
               {options.map((template) => (
                 <option key={template.id} value={template.id}>
                   {template.name}

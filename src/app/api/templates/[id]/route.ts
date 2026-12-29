@@ -11,7 +11,7 @@ export const GET = withApi(async (_request, context) => {
   await requireUser();
   const { id } = await context.params;
   const template = getTemplate(id);
-  if (!template) throw new ApiError(404, "Template tidak ditemukan.");
+  if (!template) throw new ApiError(404, "Documents tidak ditemukan.");
   return jsonOk({ template, versions: listVersions(id) });
 });
 

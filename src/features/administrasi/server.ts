@@ -63,7 +63,7 @@ function validateReferences(input: AdministrasiInput): void {
 
   for (const step of input.steps) {
     const template = db.prepare("SELECT 1 FROM templates WHERE id = ?").get(step.templateId);
-    if (!template) throw new ApiError(422, `Template untuk step "${step.name}" tidak ditemukan.`);
+    if (!template) throw new ApiError(422, `Documents untuk step "${step.name}" tidak ditemukan.`);
   }
 
   const keys = new Set<string>();
