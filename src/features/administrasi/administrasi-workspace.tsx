@@ -62,14 +62,14 @@ interface AdministrasiListItem {
 export function AdministrasiWorkspace({
   administrasi,
   steps: initialSteps,
-  templates,
+  documents,
   tables,
   list,
   canEdit,
 }: {
   administrasi: AdministrasiRecord;
   steps: AdministrasiStep[];
-  templates: Array<{ id: string; name: string }>;
+  documents: Array<{ id: string; name: string }>;
   tables: Array<{ id: string; name: string; slug: string; fields: Array<{ name: string; label: string; type: string }> }>;
   list: AdministrasiListItem[];
   canEdit: boolean;
@@ -131,8 +131,8 @@ export function AdministrasiWorkspace({
       toast.error("Minimal satu step diperlukan.");
       return;
     }
-    if (steps.some((step) => !step.templateId)) {
-      toast.error("Setiap step harus memiliki template.");
+    if (steps.some((step) => !step.documentId)) {
+      toast.error("Setiap step harus memiliki Documents.");
       return;
     }
     const keys = new Set<string>();
@@ -164,7 +164,7 @@ export function AdministrasiWorkspace({
           steps: steps.map((step) => ({
             id: step.id,
             name: step.name,
-            templateId: step.templateId,
+            documentId: step.documentId,
           })),
         }),
       });
@@ -222,7 +222,7 @@ export function AdministrasiWorkspace({
       {
         id: `stp_${Math.random().toString(36).slice(2, 10)}`,
         administrasiId: administrasi.id,
-        templateId: templates[0]?.id ?? null,
+        documentId: documents[0]?.id ?? null,
         name: `Step ${current.length + 1}`,
         position: current.length,
       },
@@ -466,12 +466,12 @@ export function AdministrasiWorkspace({
                       aria-label="Nama step"
                     />
                     <Select
-                      value={step.templateId ?? ""}
+                      value={step.documentId ?? ""}
                       onChange={(event) => {
                         const value = event.target.value;
                         setSteps((current) =>
                           current.map((item) =>
-                            item.id === step.id ? { ...item, templateId: value } : item,
+                            item.id === step.id ? { ...item, documentId: value } : item,
                           ),
                         );
                         mark();
@@ -481,9 +481,9 @@ export function AdministrasiWorkspace({
                       aria-label="Documents step"
                     >
                       <option value="">Pilih Documents</option>
-                      {templates.map((template) => (
-                        <option key={template.id} value={template.id}>
-                          {template.name}
+                      {documents.map((document) => (
+                        <option key={document.id} value={document.id}>
+                          {document.name}
                         </option>
                       ))}
                     </Select>
@@ -527,7 +527,7 @@ export function AdministrasiWorkspace({
 
           <SectionCard
             title="Field wizard"
-            description="Nilai yang diisi operator saat membuat surat. Gunakan {{surat.key}} di template."
+            description="Nilai yang diisi operator saat membuat surat. Gunakan {{surat.key}} di Documents."
             actions={
               <Button
                 size="xs"

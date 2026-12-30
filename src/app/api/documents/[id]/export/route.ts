@@ -1,7 +1,7 @@
 import { ApiError, requireUser } from "@/lib/http";
-import { getTemplate } from "@/features/templates/server";
+import { getDocument } from "@/features/documents/server";
 import { getAllComponents } from "@/features/components/server";
-import { templateToDocx } from "@/features/templates/docx";
+import { documentToDocx } from "@/features/documents/docx";
 
 export const runtime = "nodejs";
 
@@ -19,8 +19,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   try {
     await requireUser();
     const { id } = await context.params;
-    const template = getTemplate(id);
-    if (!template) throw new ApiError(404, "Documents tidak ditemukan.");
+    const document = getDocument(id);
+    if (!document) throw new ApiError(404, "Documents tidak ditemukan.");
 
     const url = new URL(request.url);
     const format = url.searchParams.get("format");
@@ -33,12 +33,12 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       name: component.name,
       blocks: component.content.blocks,
     }));
-    const buffer = await templateToDocx(template, components);
+    const buffer = await documentToDocx(document, components);
     return new Response(new Uint8Array(buffer), {
       headers: {
         "Content-Type":
           "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "Content-Disposition": `attachment; filename="${safeName(template.name)}.docx"`,
+        "Content-Disposition": `attachment; filename="${safeName(document.name)}.docx"`,
         "Cache-Control": "no-store",
       },
     });

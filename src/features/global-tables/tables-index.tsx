@@ -149,7 +149,7 @@ export function TablesIndex({
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         title="Global Tables"
-        description="Sumber data dinamis. Setiap field menjadi variabel yang dapat disisipkan ke template."
+        description="Sumber data dinamis. Setiap field menjadi variabel yang dapat disisipkan ke Documents."
         actions={managementActions}
       />
 

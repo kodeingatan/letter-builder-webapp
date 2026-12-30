@@ -422,10 +422,10 @@ export function getTableDependencies(tableId: string): TableDependency[] {
     dependencies.push({ id: row.id, name: row.name, kind: "Component" }),
   );
 
-  const templates = db
-    .prepare("SELECT id, name FROM templates WHERE content LIKE ?")
+  const documents = db
+    .prepare("SELECT id, name FROM documents WHERE content LIKE ?")
     .all(like) as Array<{ id: string; name: string }>;
-  templates.forEach((row) =>
+  documents.forEach((row) =>
     dependencies.push({ id: row.id, name: row.name, kind: "Documents" }),
   );
 
@@ -831,7 +831,7 @@ export function getFieldUsage(fieldName: string, tableId: string): number {
     const row = db
       .prepare(
         `SELECT
-          (SELECT COUNT(*) FROM templates WHERE content LIKE ?) +
+          (SELECT COUNT(*) FROM documents WHERE content LIKE ?) +
           (SELECT COUNT(*) FROM components WHERE content LIKE ?) AS total`,
       )
       .get(pattern, pattern) as { total: number };
@@ -1260,7 +1260,7 @@ export function countTableReferences(tableId: string): number {
     .prepare(
       `SELECT
         (SELECT COUNT(*) FROM components WHERE content LIKE ?) +
-        (SELECT COUNT(*) FROM templates WHERE content LIKE ?) AS total`,
+        (SELECT COUNT(*) FROM documents WHERE content LIKE ?) AS total`,
     )
     .get(pattern, pattern) as { total: number };
   return row.total;

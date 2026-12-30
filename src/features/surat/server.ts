@@ -35,8 +35,8 @@ export interface SuratStepPayload {
   id: string;
   name: string;
   position: number;
-  templateId: string | null;
-  templateName: string;
+  documentId: string | null;
+  documentName: string;
   content: DocumentContent;
   page: PageConfig;
   overrideContent: DocumentContent | null;
@@ -267,11 +267,11 @@ export function getSuratWorkspace(suratId: string): SuratWorkspacePayload | null
 
   const stepRows = getDb()
     .prepare(
-      `SELECT s.id, s.name, s.position, s.template_id,
-              t.name AS template_name, t.content AS template_content, t.page AS template_page,
+      `SELECT s.id, s.name, s.position, s.document_id,
+              t.name AS document_name, t.content AS document_content, t.page AS document_page,
               d.override_content
        FROM administrasi_steps s
-       LEFT JOIN templates t ON t.id = s.template_id
+       LEFT JOIN documents t ON t.id = s.document_id
        LEFT JOIN surat_step_data d ON d.step_id = s.id AND d.surat_id = ?
        WHERE s.administrasi_id = ?
        ORDER BY s.position`,
@@ -282,10 +282,10 @@ export function getSuratWorkspace(suratId: string): SuratWorkspacePayload | null
     id: String(row.id),
     name: String(row.name),
     position: Number(row.position),
-    templateId: row.template_id ? String(row.template_id) : null,
-    templateName: row.template_name ? String(row.template_name) : "Documents tidak tersedia",
-    content: parseJson<DocumentContent>(row.template_content as string, { version: 1, blocks: [] }),
-    page: parseJson<PageConfig>(row.template_page as string, DEFAULT_PAGE),
+    documentId: row.document_id ? String(row.document_id) : null,
+    documentName: row.document_name ? String(row.document_name) : "Documents tidak tersedia",
+    content: parseJson<DocumentContent>(row.document_content as string, { version: 1, blocks: [] }),
+    page: parseJson<PageConfig>(row.document_page as string, DEFAULT_PAGE),
     overrideContent: row.override_content
       ? parseJson<DocumentContent>(row.override_content as string, { version: 1, blocks: [] })
       : null,
@@ -707,7 +707,7 @@ export function suratStats(): {
   draft: number;
   administrasi: number;
   tables: number;
-  templates: number;
+  documents: number;
 } {
   const db = getDb();
   const count = (sql: string): number => (db.prepare(sql).get() as { total: number }).total;
@@ -717,6 +717,6 @@ export function suratStats(): {
     draft: count("SELECT COUNT(*) AS total FROM surat WHERE status = 'draft'"),
     administrasi: count("SELECT COUNT(*) AS total FROM administrasi"),
     tables: count("SELECT COUNT(*) AS total FROM global_tables"),
-    templates: count("SELECT COUNT(*) AS total FROM templates"),
+    documents: count("SELECT COUNT(*) AS total FROM documents"),
   };
 }

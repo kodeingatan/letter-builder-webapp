@@ -1,6 +1,6 @@
 import { jsonOk, readJson, requireAdmin, requireUser, withApi } from "@/lib/http";
-import { listVersions, restoreVersion } from "@/features/templates/server";
-import { templateVersionInputSchema } from "@/features/templates/schema";
+import { listVersions, restoreVersion } from "@/features/documents/server";
+import { documentVersionInputSchema } from "@/features/documents/schema";
 
 export const GET = withApi(async (_request, context) => {
   await requireUser();
@@ -11,7 +11,7 @@ export const GET = withApi(async (_request, context) => {
 export const POST = withApi(async (request, context) => {
   const user = await requireAdmin();
   const { id } = await context.params;
-  const { version } = await readJson(request, templateVersionInputSchema);
-  const template = restoreVersion(id, version, user.id);
-  return jsonOk({ template, versions: listVersions(id) });
+  const { version } = await readJson(request, documentVersionInputSchema);
+  const document = restoreVersion(id, version, user.id);
+  return jsonOk({ document, versions: listVersions(id) });
 });

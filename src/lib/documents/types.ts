@@ -1,8 +1,8 @@
 /**
- * Document model — the single source of truth for template, component and
+ * Document model — the single source of truth for document, component and
  * generated letter content. Stored as JSON in SQLite, never as raw HTML.
  *
- * Every editor surface (template editor, component editor, live preview,
+ * Every editor surface (document editor, component editor, live preview,
  * print view and DOCX export) consumes this same model.
  */
 
@@ -188,7 +188,7 @@ export interface TableBlock extends BlockBase {
   header: boolean;
   /**
    * Literal rows. With `repeat` set, index 0 (or 1 when `header`) is the row
-   * template and is rendered once per source record.
+   * document and is rendered once per source record.
    */
   rows: InlineNode[][][];
   repeat?: {

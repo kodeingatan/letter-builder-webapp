@@ -17,7 +17,7 @@ export function listComponents(): ComponentListItem[] {
   const rows = getDb()
     .prepare(
       `SELECT c.*,
-        (SELECT COUNT(*) FROM templates t WHERE t.content LIKE '%' || c.id || '%') AS usage_count
+        (SELECT COUNT(*) FROM documents t WHERE t.content LIKE '%' || c.id || '%') AS usage_count
        FROM components c
        ORDER BY c.category COLLATE NOCASE, c.name COLLATE NOCASE`,
     )
@@ -98,7 +98,7 @@ export function updateComponent(componentId: string, input: ComponentInput): Com
 export function deleteComponent(componentId: string): void {
   const db = getDb();
   const usedBy = db
-    .prepare("SELECT id, name FROM templates WHERE content LIKE ?")
+    .prepare("SELECT id, name FROM documents WHERE content LIKE ?")
     .all(`%${componentId}%`) as Array<{ id: string; name: string }>;
 
   if (usedBy.length > 0) {

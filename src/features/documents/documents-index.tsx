@@ -11,10 +11,10 @@ import { ConfirmDialog } from "@/components/ui/dialog";
 import { SelectionCheckbox } from "@/components/ui/selection-checkbox";
 import { EmptyState, PageHeader } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
-import { ImportDocumentButton } from "@/features/templates/import-document-button";
-import { NewTemplateButton } from "@/features/templates/new-template-button";
+import { ImportDocumentButton } from "@/features/documents/import-document-button";
+import { NewDocumentButton } from "@/features/documents/new-document-button";
 
-export interface TemplateListCard {
+export interface DocumentListCard {
   id: string;
   name: string;
   description: string;
@@ -23,11 +23,11 @@ export interface TemplateListCard {
   paper: string;
 }
 
-export function TemplatesIndex({
-  templates,
+export function DocumentsIndex({
+  documents,
   canDelete = false,
 }: {
-  templates: TemplateListCard[];
+  documents: DocumentListCard[];
   canDelete?: boolean;
 }) {
   const router = useRouter();
@@ -37,8 +37,8 @@ export function TemplatesIndex({
   const [deleting, setDeleting] = useState(false);
 
   const selectableIds = useMemo(
-    () => templates.filter((template) => template.usageCount === 0).map((template) => template.id),
-    [templates],
+    () => documents.filter((document) => document.usageCount === 0).map((document) => document.id),
+    [documents],
   );
   const selectedIds = Array.from(selected);
   const allSelected =
@@ -67,14 +67,14 @@ export function TemplatesIndex({
     if (selectedIds.length === 0) return;
     setDeleting(true);
     try {
-      const response = await fetch("/api/templates/bulk-delete", {
+      const response = await fetch("/api/documents/bulk-delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ids: selectedIds }),
       });
       const payload = (await response.json()) as { deleted?: number; error?: string };
       if (!response.ok) {
-        toast.error(payload.error ?? "Gagal menghapus template.");
+        toast.error(payload.error ?? "Gagal menghapus Documents.");
         return;
       }
       const count = payload.deleted ?? selectedIds.length;
@@ -95,13 +95,13 @@ export function TemplatesIndex({
         actions={
           <>
             <ImportDocumentButton />
-            <NewTemplateButton />
+            <NewDocumentButton />
           </>
         }
       />
 
       <div className="flex-1 overflow-y-auto p-4 sm:p-5">
-        {templates.length === 0 ? (
+        {documents.length === 0 ? (
           <EmptyState
             icon={<FileText className="h-4 w-4" />}
             title="Belum ada Documents"
@@ -109,7 +109,7 @@ export function TemplatesIndex({
             action={
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <ImportDocumentButton />
-                <NewTemplateButton />
+                <NewDocumentButton />
               </div>
             }
           />
@@ -163,12 +163,12 @@ export function TemplatesIndex({
             ) : null}
 
             <div className="grid gap-px overflow-hidden rounded-[10px] border border-line bg-line sm:grid-cols-2 xl:grid-cols-3">
-              {templates.map((template) => {
-                const used = template.usageCount > 0;
-                const isSelected = selected.has(template.id);
+              {documents.map((document) => {
+                const used = document.usageCount > 0;
+                const isSelected = selected.has(document.id);
                 return (
                   <div
-                    key={template.id}
+                    key={document.id}
                     className={cn(
                       "group relative flex flex-col gap-3 bg-canvas p-4 transition-[background-color,box-shadow] duration-150 hover:bg-warm/40",
                       isSelected &&
@@ -181,8 +181,8 @@ export function TemplatesIndex({
                           <SelectionCheckbox
                             checked={isSelected}
                             disabled={used}
-                            onChange={() => toggleSelected(template.id)}
-                            ariaLabel={`Pilih Documents ${template.name}`}
+                            onChange={() => toggleSelected(document.id)}
+                            ariaLabel={`Pilih Documents ${document.name}`}
                             title={
                               used
                                 ? "Documents yang dipakai administrasi tidak dapat dihapus"
@@ -198,24 +198,24 @@ export function TemplatesIndex({
                         </span>
                       </div>
                       {used ? (
-                        <Badge tone="blue">{template.usageCount} step</Badge>
+                        <Badge tone="blue">{document.usageCount} step</Badge>
                       ) : (
                         <Badge tone="neutral">Belum dipakai</Badge>
                       )}
                     </div>
                     <div>
                       <Link
-                        href={`/app/documents/${template.id}`}
+                        href={`/app/documents/${document.id}`}
                         className="text-[13.5px] font-semibold text-ink after:absolute after:inset-0 focus-visible:outline-none"
                       >
-                        {template.name}
+                        {document.name}
                       </Link>
                       <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-muted">
-                        {template.description || "Tanpa deskripsi."}
+                        {document.description || "Tanpa deskripsi."}
                       </p>
                     </div>
                     <p className="mt-auto text-[10.5px] text-faint">
-                      Diperbarui {formatRelative(template.updatedAt)} · {template.paper}
+                      Diperbarui {formatRelative(document.updatedAt)} · {document.paper}
                     </p>
                   </div>
                 );

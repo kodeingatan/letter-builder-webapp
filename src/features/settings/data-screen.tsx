@@ -21,7 +21,7 @@ interface BackupSummary {
   version: number;
   tables: number;
   records: number;
-  templates: number;
+  documents: number;
   letters: number;
   exportedAt: string | null;
 }
@@ -30,7 +30,7 @@ export function DataScreen({
   counts,
   lastBackupHint,
 }: {
-  counts: { tables: number; records: number; templates: number; letters: number; components: number };
+  counts: { tables: number; records: number; documents: number; letters: number; components: number };
   lastBackupHint?: string;
 }) {
   const router = useRouter();
@@ -68,7 +68,7 @@ export function DataScreen({
           version: Number(payload.version),
           tables: arrayLength("tables"),
           records: arrayLength("records"),
-          templates: arrayLength("templates"),
+          documents: arrayLength("documents"),
           letters: arrayLength("surat"),
           exportedAt: typeof payload.exportedAt === "string" ? payload.exportedAt : null,
         },
@@ -131,7 +131,7 @@ export function DataScreen({
           { label: "Tabel", value: counts.tables },
           { label: "Baris", value: counts.records },
           { label: "Component", value: counts.components },
-          { label: "Documents", value: counts.templates },
+          { label: "Documents", value: counts.documents },
           { label: "Surat", value: counts.letters },
         ].map((item) => (
           <div key={item.label} className="rounded-[8px] border border-line bg-canvas px-3 py-2">
@@ -251,7 +251,7 @@ export function DataScreen({
               <dt className="text-muted">Baris data</dt>
               <dd className="text-right text-ink">{importFile.summary.records}</dd>
               <dt className="text-muted">Documents</dt>
-              <dd className="text-right text-ink">{importFile.summary.templates}</dd>
+              <dd className="text-right text-ink">{importFile.summary.documents}</dd>
               <dt className="text-muted">Surat</dt>
               <dd className="text-right text-ink">{importFile.summary.letters}</dd>
             </dl>

@@ -5,7 +5,7 @@ import {
   getAdministrasi,
   listAdministrasi,
 } from "@/features/administrasi/server";
-import { listTemplateOptions } from "@/features/templates/server";
+import { listDocumentOptions } from "@/features/documents/server";
 import { tablesWithFields } from "@/features/global-tables/server";
 import { AdministrasiWorkspace } from "@/features/administrasi/administrasi-workspace";
 
@@ -34,7 +34,7 @@ export default async function AdministrasiDetailPage({
     <AdministrasiWorkspace
       administrasi={result.administrasi}
       steps={result.steps}
-      templates={listTemplateOptions()}
+      documents={listDocumentOptions()}
       tables={tablesWithFields()}
       list={listAdministrasi().map((item) => ({
         id: item.id,

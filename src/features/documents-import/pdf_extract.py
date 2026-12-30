@@ -1,4 +1,5 @@
 import base64
+import io
 import json
 import sys
 
@@ -101,6 +102,56 @@ def extract_tables(page):
     return tables, boxes
 
 
+
+def extract_rules(page, table_boxes):
+    rules = []
+    page_width = float(page.rect.width)
+    try:
+        drawings = page.get_drawings() or []
+    except Exception:
+        drawings = []
+    for drawing in drawings:
+        fill = drawing.get("fill")
+        if not fill:
+            continue
+        if min(float(channel) for channel in fill) > 0.45:
+            continue
+        bbox = bbox_list(drawing.get("rect", [0, 0, 0, 0]))
+        width = bbox[2] - bbox[0]
+        height = bbox[3] - bbox[1]
+        if width < page_width * 0.4 or height <= 0 or height > 12:
+            continue
+        if inside_any(bbox, table_boxes):
+            continue
+        color = "#%02x%02x%02x" % tuple(int(max(0.0, min(1.0, float(c))) * 255) for c in fill[:3])
+        rules.append(
+            {
+                "kind": "rule",
+                "bbox": bbox,
+                "color": color,
+                "thickness": round(height, 2),
+            }
+        )
+    rules.sort(key=lambda item: (item["bbox"][1], item["bbox"][0]))
+    merged = []
+    for rule in rules:
+        if merged:
+            last = merged[-1]
+            if abs(last["bbox"][1] - rule["bbox"][1]) <= 4 and abs(last["bbox"][2] - rule["bbox"][2]) <= 12:
+                last["bbox"] = bbox_list(
+                    [
+                        min(last["bbox"][0], rule["bbox"][0]),
+                        min(last["bbox"][1], rule["bbox"][1]),
+                        max(last["bbox"][2], rule["bbox"][2]),
+                        max(last["bbox"][3], rule["bbox"][3]),
+                    ]
+                )
+                last["thickness"] = round(max(last["thickness"], rule["thickness"]), 2)
+                continue
+        merged.append(rule)
+    return merged
+
+
 def extract_text(page, table_boxes, fitz):
     lines = []
     flags = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_LIGATURES
@@ -170,6 +221,30 @@ def extract_images(page, doc, table_boxes, fitz):
         ext = str(extracted.get("ext") or "png").lower()
         if not raw:
             continue
+        smask = int(extracted.get("smask") or 0)
+        if smask > 0:
+            try:
+                from PIL import Image
+                base = fitz.Pixmap(doc, xref)
+                if base.alpha:
+                    base = fitz.Pixmap(base, 0)
+                if base.n != 3:
+                    base = fitz.Pixmap(fitz.csRGB, base)
+                mask = fitz.Pixmap(doc, smask)
+                if mask.n != 1:
+                    mask = fitz.Pixmap(fitz.csGRAY, mask)
+                alpha = Image.frombytes("L", (mask.width, mask.height), mask.samples)
+                mode = "RGB" if base.n == 3 else "L"
+                image = Image.frombytes(mode, (base.width, base.height), base.samples).convert("RGB")
+                image.putalpha(alpha)
+                buffer = io.BytesIO()
+                image.save(buffer, format="PNG")
+                raw = buffer.getvalue()
+                ext = "png"
+                extracted["width"] = base.width
+                extracted["height"] = base.height
+            except Exception:
+                pass
         if ext not in ("png", "jpg", "jpeg", "gif", "webp", "bmp"):
             try:
                 pixmap = fitz.Pixmap(doc, xref)
@@ -206,7 +281,8 @@ def main():
         tables, table_boxes = extract_tables(page)
         lines = extract_text(page, table_boxes, fitz)
         images = extract_images(page, doc, table_boxes, fitz)
-        blocks = lines + images + tables
+        rules = extract_rules(page, table_boxes)
+        blocks = lines + images + rules + tables
         blocks.sort(key=lambda item: (round(item["bbox"][1], 1), round(item["bbox"][0], 1)))
         pages.append(
             {

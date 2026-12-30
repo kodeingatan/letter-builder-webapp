@@ -18,7 +18,7 @@ const EMPTY_DOCUMENT = {
   ],
 };
 
-export function NewTemplateButton({ variant = "primary" }: { variant?: "primary" | "secondary" }) {
+export function NewDocumentButton({ variant = "primary" }: { variant?: "primary" | "secondary" }) {
   const router = useRouter();
   const toast = useToast();
   const [loading, setLoading] = useState(false);
@@ -26,7 +26,7 @@ export function NewTemplateButton({ variant = "primary" }: { variant?: "primary"
   const create = async () => {
     setLoading(true);
     try {
-      const response = await fetch("/api/templates", {
+      const response = await fetch("/api/documents", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -36,12 +36,12 @@ export function NewTemplateButton({ variant = "primary" }: { variant?: "primary"
           page: DEFAULT_PAGE,
         }),
       });
-      const payload = (await response.json()) as { template?: { id: string }; error?: string };
-      if (!response.ok || !payload.template) {
+      const payload = (await response.json()) as { document?: { id: string }; error?: string };
+      if (!response.ok || !payload.document) {
         toast.error(payload.error ?? "Gagal membuat Documents.");
         return;
       }
-      router.push(`/app/documents/${payload.template.id}`);
+      router.push(`/app/documents/${payload.document.id}`);
       router.refresh();
     } catch {
       toast.error("Koneksi gagal", "Periksa jaringan lalu coba lagi.");

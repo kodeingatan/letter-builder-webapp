@@ -203,17 +203,17 @@ export function seedComponents(db: Db, now: string): void {
   );
 }
 
-export function seedTemplates(db: Db, now: string): void {
+export function seedDocuments(db: Db, now: string): void {
   const insert = db.prepare(
-    `INSERT INTO templates (id, name, description, content, page, created_at, updated_at)
+    `INSERT INTO documents (id, name, description, content, page, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertVersion = db.prepare(
-    `INSERT INTO template_versions (id, template_id, version, name, content, page, created_by, created_at)
+    `INSERT INTO document_versions (id, document_id, version, name, content, page, created_by, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
-  const templates: Array<[string, string, string, DocumentContent]> = [
+  const documents: Array<[string, string, string, DocumentContent]> = [
     [
       "tpl_surat_perintah",
       "Surat Perintah",
@@ -375,7 +375,7 @@ export function seedTemplates(db: Db, now: string): void {
     ],
   ];
 
-  templates.forEach(([id, name, description, content]) => {
+  documents.forEach(([id, name, description, content]) => {
     insert.run(id, name, description, JSON.stringify(content), JSON.stringify(PAGE), now, now);
     insertVersion.run(
       `tv_${id}_1`,
@@ -397,7 +397,7 @@ export function seedAdministrasi(db: Db, now: string): void {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertStep = db.prepare(
-    `INSERT INTO administrasi_steps (id, administrasi_id, template_id, name, position)
+    `INSERT INTO administrasi_steps (id, administrasi_id, document_id, name, position)
      VALUES (?, ?, ?, ?, ?)`,
   );
 
@@ -514,7 +514,7 @@ export default function seed(db: Db): void {
 
   const now = new Date().toISOString();
   seedComponents(db, now);
-  seedTemplates(db, now);
+  seedDocuments(db, now);
   seedAdministrasi(db, now);
   seedSurat(db, now);
 }

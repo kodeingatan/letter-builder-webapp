@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
-import { getTemplate, listTemplates } from "@/features/templates/server";
+import { getDocument, listDocuments } from "@/features/documents/server";
 import { listComponents } from "@/features/components/server";
 import { listRecordsForTable, tablesWithFields } from "@/features/global-tables/server";
 import {
@@ -10,7 +10,7 @@ import {
 } from "@/features/global-tables/relations";
 import { formatPrimitive } from "@/lib/documents/engine";
 import { listAllLetterFields } from "@/features/administrasi/fields";
-import { TemplateWorkspace } from "@/features/templates/template-workspace";
+import { DocumentWorkspace } from "@/features/documents/document-workspace";
 
 export const dynamic = "force-dynamic";
 
@@ -20,20 +20,20 @@ export async function generateMetadata({
   params: Promise<{ id: string }>;
 }): Promise<Metadata> {
   const { id } = await params;
-  const template = getTemplate(id);
-  return { title: template?.name ?? "Documents" };
+  const document = getDocument(id);
+  return { title: document?.name ?? "Documents" };
 }
 
-export default async function TemplateEditorPage({
+export default async function DocumentEditorPage({
   params,
 }: {
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const [template, user] = await Promise.all([Promise.resolve(getTemplate(id)), getCurrentUser()]);
-  if (!template) notFound();
+  const [document, user] = await Promise.all([Promise.resolve(getDocument(id)), getCurrentUser()]);
+  if (!document) notFound();
 
-  const templates = listTemplates().map((item) => ({
+  const documents = listDocuments().map((item) => ({
     id: item.id,
     name: item.name,
     updatedAt: item.updatedAt,
@@ -64,9 +64,9 @@ export default async function TemplateEditorPage({
   });
 
   return (
-    <TemplateWorkspace
-      template={template}
-      templates={templates}
+    <DocumentWorkspace
+      document={document}
+      documents={documents}
       components={listComponents().map((component) => ({
         id: component.id,
         name: component.name,

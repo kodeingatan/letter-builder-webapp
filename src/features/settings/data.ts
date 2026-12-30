@@ -14,8 +14,8 @@ export interface BackupPayload {
   fields: RawRow[];
   records: RawRow[];
   components: RawRow[];
-  templates: RawRow[];
-  templateVersions: RawRow[];
+  documents: RawRow[];
+  documentVersions: RawRow[];
   administrasi: RawRow[];
   steps: RawRow[];
   surat: RawRow[];
@@ -33,8 +33,8 @@ const backupSchema = z.object({
   fields: z.array(rawRow).default([]),
   records: z.array(rawRow).default([]),
   components: z.array(rawRow).default([]),
-  templates: z.array(rawRow).default([]),
-  templateVersions: z.array(rawRow).default([]),
+  documents: z.array(rawRow).default([]),
+  documentVersions: z.array(rawRow).default([]),
   administrasi: z.array(rawRow).default([]),
   steps: z.array(rawRow).default([]),
   surat: z.array(rawRow).default([]),
@@ -77,8 +77,8 @@ export function exportBackup(): BackupPayload {
     fields: all("SELECT * FROM global_fields ORDER BY table_id, position"),
     records: all("SELECT * FROM global_records ORDER BY table_id, position"),
     components: all("SELECT * FROM components ORDER BY name"),
-    templates: all("SELECT * FROM templates ORDER BY name"),
-    templateVersions: all("SELECT * FROM template_versions ORDER BY template_id, version"),
+    documents: all("SELECT * FROM documents ORDER BY name"),
+    documentVersions: all("SELECT * FROM document_versions ORDER BY document_id, version"),
     administrasi: all("SELECT * FROM administrasi ORDER BY name"),
     steps: all("SELECT * FROM administrasi_steps ORDER BY administrasi_id, position"),
     surat: all("SELECT * FROM surat ORDER BY created_at"),
@@ -94,7 +94,7 @@ export function importBackup(payload: unknown): { counts: Record<string, number>
     throw new ApiError(422, "Berkas cadangan tidak valid.", parsed.error.flatten());
   }
   const data = parsed.data;
-  if (data.tables.length === 0 && data.templates.length === 0 && data.surat.length === 0) {
+  if (data.tables.length === 0 && data.documents.length === 0 && data.surat.length === 0) {
     throw new ApiError(422, "Berkas cadangan kosong atau bukan berasal dari Aksara.");
   }
 
@@ -120,8 +120,8 @@ export function importBackup(payload: unknown): { counts: Record<string, number>
       DELETE FROM surat;
       DELETE FROM administrasi_steps;
       DELETE FROM administrasi;
-      DELETE FROM template_versions;
-      DELETE FROM templates;
+      DELETE FROM document_versions;
+      DELETE FROM documents;
       DELETE FROM components;
       DELETE FROM global_records;
       DELETE FROM global_fields;
@@ -193,9 +193,9 @@ export function importBackup(payload: unknown): { counts: Record<string, number>
     );
 
     insert(
-      "templates",
+      "documents",
       ["id", "name", "description", "content", "page", "created_at", "updated_at"],
-      data.templates.map((row) => [
+      data.documents.map((row) => [
         text(row, "id"),
         text(row, "name"),
         text(row, "description"),
@@ -207,11 +207,11 @@ export function importBackup(payload: unknown): { counts: Record<string, number>
     );
 
     insert(
-      "template_versions",
-      ["id", "template_id", "version", "name", "content", "page", "created_by", "created_at"],
-      data.templateVersions.map((row) => [
+      "document_versions",
+      ["id", "document_id", "version", "name", "content", "page", "created_by", "created_at"],
+      data.documentVersions.map((row) => [
         text(row, "id"),
-        text(row, "template_id"),
+        text(row, "document_id"),
         integer(row, "version", 1),
         text(row, "name"),
         json(row.content, '{"version":1,"blocks":[]}'),
@@ -251,11 +251,11 @@ export function importBackup(payload: unknown): { counts: Record<string, number>
 
     insert(
       "administrasi_steps",
-      ["id", "administrasi_id", "template_id", "name", "position"],
+      ["id", "administrasi_id", "document_id", "name", "position"],
       data.steps.map((row) => [
         text(row, "id"),
         text(row, "administrasi_id"),
-        row.template_id ? text(row, "template_id") : null,
+        row.document_id ? text(row, "document_id") : null,
         text(row, "name"),
         integer(row, "position"),
       ]),
@@ -350,7 +350,7 @@ export function importBackup(payload: unknown): { counts: Record<string, number>
       tabel: data.tables.length,
       baris: data.records.length,
       component: data.components.length,
-      template: data.templates.length,
+      document: data.documents.length,
       administrasi: data.administrasi.length,
       surat: data.surat.length,
     },
@@ -366,8 +366,8 @@ export function resetWorkspace(): void {
       DELETE FROM surat;
       DELETE FROM administrasi_steps;
       DELETE FROM administrasi;
-      DELETE FROM template_versions;
-      DELETE FROM templates;
+      DELETE FROM document_versions;
+      DELETE FROM documents;
       DELETE FROM components;
       DELETE FROM global_records;
       DELETE FROM global_fields;

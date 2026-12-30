@@ -9,27 +9,27 @@ import { TextField, Select } from "@/components/ui/input";
 import { useToast } from "@/components/ui/toast";
 
 export function NewAdministrasiButton({
-  templates,
+  documents,
 }: {
-  templates?: Array<{ id: string; name: string }>;
+  documents?: Array<{ id: string; name: string }>;
 }) {
   const router = useRouter();
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
-  const [templateId, setTemplateId] = useState(templates?.[0]?.id ?? "");
-  const [options, setOptions] = useState(templates ?? []);
+  const [documentId, setDocumentId] = useState(documents?.[0]?.id ?? "");
+  const [options, setOptions] = useState(documents ?? []);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const openDialog = async () => {
     setOpen(true);
     if (options.length === 0) {
-      const response = await fetch("/api/templates");
+      const response = await fetch("/api/documents");
       if (response.ok) {
-        const payload = (await response.json()) as { templates?: Array<{ id: string; name: string }> };
-        setOptions(payload.templates ?? []);
-        if (payload.templates?.[0]) setTemplateId(payload.templates[0].id);
+        const payload = (await response.json()) as { documents?: Array<{ id: string; name: string }> };
+        setOptions(payload.documents ?? []);
+        if (payload.documents?.[0]) setDocumentId(payload.documents[0].id);
       }
     }
   };
@@ -39,7 +39,7 @@ export function NewAdministrasiButton({
       setError("Nama administrasi minimal 2 karakter.");
       return;
     }
-    if (!templateId) {
+    if (!documentId) {
       setError("Pilih Documents untuk step pertama.");
       return;
     }
@@ -60,7 +60,7 @@ export function NewAdministrasiButton({
             { key: "nomor", label: "Nomor Surat", type: "text", scope: "shared", required: true },
             { key: "tanggal", label: "Tanggal Surat", type: "date", scope: "shared", required: true },
           ],
-          steps: [{ name: "Step 1", templateId }],
+          steps: [{ name: "Step 1", documentId }],
         }),
       });
       const payload = (await response.json()) as { administrasi?: { id: string }; error?: string };
@@ -114,14 +114,14 @@ export function NewAdministrasiButton({
           <div>
             <label className="text-[12px] font-medium text-muted">Documents step pertama</label>
             <Select
-              value={templateId}
-              onChange={(event) => setTemplateId(event.target.value)}
+              value={documentId}
+              onChange={(event) => setDocumentId(event.target.value)}
               className="mt-1.5"
             >
               {options.length === 0 ? <option value="">Belum ada Documents</option> : null}
-              {options.map((template) => (
-                <option key={template.id} value={template.id}>
-                  {template.name}
+              {options.map((document) => (
+                <option key={document.id} value={document.id}>
+                  {document.name}
                 </option>
               ))}
             </Select>

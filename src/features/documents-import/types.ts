@@ -45,7 +45,14 @@ export interface PdfTableData {
   rows: string[][];
 }
 
-export type PdfBlockData = PdfLineData | PdfImageData | PdfTableData;
+export interface PdfRuleData {
+  kind: "rule";
+  bbox: [number, number, number, number];
+  color?: string;
+  thickness?: number;
+}
+
+export type PdfBlockData = PdfLineData | PdfImageData | PdfRuleData | PdfTableData;
 
 export interface PdfPageData {
   width: number;

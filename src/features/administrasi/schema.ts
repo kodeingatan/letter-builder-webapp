@@ -23,7 +23,7 @@ export const letterFieldSchema = z.object({
 export const administrasiStepSchema = z.object({
   id: z.string().trim().max(64).optional(),
   name: z.string().trim().min(2, "Nama step minimal 2 karakter.").max(80),
-  templateId: z.string().trim().min(1, "Pilih template untuk setiap step."),
+  documentId: z.string().trim().min(1, "Pilih Documents untuk setiap step."),
 });
 
 export const administrasiInputSchema = z.object({

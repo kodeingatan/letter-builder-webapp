@@ -631,6 +631,7 @@ export function HeaderFooterLayer({
                 tabIndex={-1}
                 data-hf-measure="header"
                 data-hf-measure-page={index}
+                data-hf-empty={headerFooterPartIsEmpty(header) ? "1" : undefined}
                 title="Klik dua kali untuk mengedit header"
                 aria-label={`Area header halaman ${index + 1}`}
                 onDoubleClick={() => onStartEdit("header", variant, index)}
@@ -660,6 +661,7 @@ export function HeaderFooterLayer({
                 tabIndex={-1}
                 data-hf-measure="footer"
                 data-hf-measure-page={index}
+                data-hf-empty={headerFooterPartIsEmpty(footer) ? "1" : undefined}
                 title="Klik dua kali untuk mengedit footer"
                 aria-label={`Area footer halaman ${index + 1}`}
                 onDoubleClick={() => onStartEdit("footer", variant, index)}

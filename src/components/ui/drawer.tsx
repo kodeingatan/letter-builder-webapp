@@ -17,7 +17,7 @@ interface RightDrawerProps {
 }
 
 /**
- * Shared right-side drawer used by Templates, Components, Administrasi and
+ * Shared right-side drawer used by Documents, Components, Administrasi and
  * Global Tables. It floats above the workspace so the editor never reflows.
  */
 export function RightDrawer({

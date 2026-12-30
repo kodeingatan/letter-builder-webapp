@@ -10,7 +10,7 @@ export const metadata: Metadata = {
   description:
     "Aksara menghubungkan data pegawai, komponen surat, Documents, dan alur administrasi menjadi surat dinas yang siap cetak, PDF, dan DOCX.",
   applicationName: "Aksara",
-  keywords: ["surat dinas", "mail merge", "template dokumen", "administrasi", "persuratan"],
+  keywords: ["surat dinas", "mail merge", "dokumen dinamis", "administrasi", "persuratan"],
   authors: [{ name: "Aksara" }],
   openGraph: {
     title: "Aksara — Platform Dokumen & Persuratan",

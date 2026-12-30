@@ -2850,7 +2850,7 @@ export function TableWorkspace({
 
         title={`Hapus field ${deleteField?.label ?? ""}?`}
 
-        description="Nilai field pada semua baris ikut dihapus. Ekspresi template yang masih memakai field ini akan tampil sebagai penanda merah."
+        description="Nilai field pada semua baris ikut dihapus. Ekspresi Documents yang masih memakai field ini akan tampil sebagai penanda merah."
 
         confirmLabel="Hapus field"
 

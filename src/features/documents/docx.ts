@@ -11,7 +11,7 @@ import {
   convertMillimetersToTwip,
   type ISectionOptions,
 } from "docx";
-import type { TemplateRecord } from "@/lib/entities";
+import type { DocumentRecord } from "@/lib/entities";
 import { normalizeHeaderFooter } from "@/lib/documents/header-footer";
 import {
   PAPER_MM,
@@ -21,13 +21,13 @@ import {
   type PageNumberFormat,
 } from "@/lib/documents/types";
 import { richTextHtmlToDocx, type DocxBlock } from "@/features/surat/rich-text-docx";
-import { templateContentHtml, type TemplateExportComponent } from "./content-html";
+import { documentContentHtml, type DocumentExportComponent } from "./content-html";
 
-export interface TemplateExportInput {
+export interface DocumentExportInput {
   id: string;
   name: string;
   description?: string;
-  content: TemplateRecord["content"];
+  content: DocumentRecord["content"];
   page: PageConfig;
 }
 
@@ -275,27 +275,27 @@ function sectionOptions(
   };
 }
 
-export async function templateToDocx(
-  template: TemplateExportInput,
-  components: TemplateExportComponent[] = [],
+export async function documentToDocx(
+  record: DocumentExportInput,
+  components: DocumentExportComponent[] = [],
 ): Promise<Buffer> {
-  const page = template.page;
+  const page = record.page;
   const hf = normalizeHeaderFooter(page.headerFooter);
-  const html = templateContentHtml(template.content, components);
+  const html = documentContentHtml(record.content, components);
   const children = html.trim() ? richTextHtmlToDocx(html, page) : [];
   if (children.length === 0) {
     children.push(new Paragraph({ children: [new TextRun("Dokumen masih kosong.")] }));
   }
   const info: HeaderFooterDocxInfo = {
     author: "Administrator",
-    fileName: `${template.name || "Documents"}.docx`,
-    filePath: `/app/documents/${template.id}`,
-    title: template.name || "Documents",
+    fileName: `${record.name || "Documents"}.docx`,
+    filePath: `/app/documents/${record.id}`,
+    title: record.name || "Documents",
     styleRef: "Judul bab",
   };
   const document = new Document({
-    title: template.name,
-    description: template.description,
+    title: record.name,
+    description: record.description,
     creator: "Administrator",
     evenAndOddHeaderAndFooters: hf.differentOddEven,
     styles: {

@@ -3,50 +3,50 @@ import type { z } from "zod";
 import { ApiError } from "@/lib/http";
 import { createId, getDb, nowIso } from "@database";
 import {
-  mapTemplate,
-  type TemplateRecord,
-  type TemplateVersion,
+  mapDocument,
+  type DocumentRecord,
+  type DocumentVersion,
 } from "@/lib/entities";
 import type { DocumentContent, PageConfig } from "@/lib/documents/types";
 import { DEFAULT_PAGE } from "@/lib/documents/types";
 import { validateDocument, validatePage } from "@/lib/documents/validate";
 import { parseJson } from "@database";
-import type { templateInputSchema } from "./schema";
+import type { documentInputSchema } from "./schema";
 
-type TemplateInput = z.infer<typeof templateInputSchema>;
+type DocumentInput = z.infer<typeof documentInputSchema>;
 
-export function listTemplates(): TemplateRecord[] {
+export function listDocuments(): DocumentRecord[] {
   const rows = getDb()
     .prepare(
       `SELECT t.*,
-        (SELECT COUNT(*) FROM administrasi_steps s WHERE s.template_id = t.id) AS usage_count
-       FROM templates t
+        (SELECT COUNT(*) FROM administrasi_steps s WHERE s.document_id = t.id) AS usage_count
+       FROM documents t
        ORDER BY t.updated_at DESC`,
     )
     .all() as Array<Record<string, unknown>>;
-  return rows.map(mapTemplate);
+  return rows.map(mapDocument);
 }
 
-export function getTemplate(templateId: string): TemplateRecord | null {
-  const row = getDb().prepare("SELECT * FROM templates WHERE id = ?").get(templateId);
-  return row ? mapTemplate(row as Record<string, unknown>) : null;
+export function getDocument(documentId: string): DocumentRecord | null {
+  const row = getDb().prepare("SELECT * FROM documents WHERE id = ?").get(documentId);
+  return row ? mapDocument(row as Record<string, unknown>) : null;
 }
 
-export function listTemplateOptions(): Array<{ id: string; name: string }> {
+export function listDocumentOptions(): Array<{ id: string; name: string }> {
   return getDb()
-    .prepare("SELECT id, name FROM templates ORDER BY name COLLATE NOCASE")
+    .prepare("SELECT id, name FROM documents ORDER BY name COLLATE NOCASE")
     .all() as Array<{ id: string; name: string }>;
 }
 
-function nextVersion(templateId: string): number {
+function nextVersion(documentId: string): number {
   const row = getDb()
-    .prepare("SELECT COALESCE(MAX(version), 0) + 1 AS next FROM template_versions WHERE template_id = ?")
-    .get(templateId) as { next: number };
+    .prepare("SELECT COALESCE(MAX(version), 0) + 1 AS next FROM document_versions WHERE document_id = ?")
+    .get(documentId) as { next: number };
   return row.next;
 }
 
 function recordVersion(
-  templateId: string,
+  documentId: string,
   name: string,
   content: DocumentContent,
   page: PageConfig,
@@ -54,13 +54,13 @@ function recordVersion(
 ): void {
   getDb()
     .prepare(
-      `INSERT INTO template_versions (id, template_id, version, name, content, page, created_by, created_at)
+      `INSERT INTO document_versions (id, document_id, version, name, content, page, created_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
-      createId("tv"),
-      templateId,
-      nextVersion(templateId),
+      createId("dv"),
+      documentId,
+      nextVersion(documentId),
       name,
       JSON.stringify(content),
       JSON.stringify(page),
@@ -69,31 +69,31 @@ function recordVersion(
     );
 }
 
-export function createTemplate(
-  input: TemplateInput,
+export function createDocument(
+  input: DocumentInput,
   userId: string | null,
-): TemplateRecord {
-  const id = createId("tpl");
+): DocumentRecord {
+  const id = createId("doc");
   const now = nowIso();
   const content = validateDocument(input.content);
   const page = validatePage(input.page ?? DEFAULT_PAGE);
 
   getDb()
     .prepare(
-      "INSERT INTO templates (id, name, description, content, page, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO documents (id, name, description, content, page, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .run(id, input.name, input.description, JSON.stringify(content), JSON.stringify(page), now, now);
 
   recordVersion(id, input.name, content, page, userId);
-  return getTemplate(id)!;
+  return getDocument(id)!;
 }
 
-export function updateTemplate(
-  templateId: string,
-  input: TemplateInput,
+export function updateDocument(
+  documentId: string,
+  input: DocumentInput,
   userId: string | null,
-): TemplateRecord {
-  const existing = getTemplate(templateId);
+): DocumentRecord {
+  const existing = getDocument(documentId);
   if (!existing) throw new ApiError(404, "Documents tidak ditemukan.");
 
   const content = validateDocument(input.content);
@@ -101,19 +101,19 @@ export function updateTemplate(
 
   getDb()
     .prepare(
-      "UPDATE templates SET name = ?, description = ?, content = ?, page = ?, updated_at = ? WHERE id = ?",
+      "UPDATE documents SET name = ?, description = ?, content = ?, page = ?, updated_at = ? WHERE id = ?",
     )
-    .run(input.name, input.description, JSON.stringify(content), JSON.stringify(page), nowIso(), templateId);
+    .run(input.name, input.description, JSON.stringify(content), JSON.stringify(page), nowIso(), documentId);
 
   if (input.createVersion !== false) {
-    recordVersion(templateId, input.name, content, page, userId);
+    recordVersion(documentId, input.name, content, page, userId);
   }
 
-  return getTemplate(templateId)!;
+  return getDocument(documentId)!;
 }
 
-export function duplicateTemplate(templateId: string): TemplateRecord {
-  const existing = getTemplate(templateId);
+export function duplicateDocument(documentId: string): DocumentRecord {
+  const existing = getDocument(documentId);
   if (!existing) throw new ApiError(404, "Documents tidak ditemukan.");
 
   const id = createId("tpl");
@@ -121,7 +121,7 @@ export function duplicateTemplate(templateId: string): TemplateRecord {
   const now = nowIso();
   getDb()
     .prepare(
-      "INSERT INTO templates (id, name, description, content, page, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO documents (id, name, description, content, page, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .run(
       id,
@@ -133,18 +133,18 @@ export function duplicateTemplate(templateId: string): TemplateRecord {
       now,
     );
   recordVersion(id, name, existing.content, existing.page, null);
-  return getTemplate(id)!;
+  return getDocument(id)!;
 }
 
-export function deleteTemplate(templateId: string): void {
+export function deleteDocument(documentId: string): void {
   const db = getDb();
   const steps = db
     .prepare(
       `SELECT a.name AS administrasi FROM administrasi_steps s
        JOIN administrasi a ON a.id = s.administrasi_id
-       WHERE s.template_id = ?`,
+       WHERE s.document_id = ?`,
     )
-    .all(templateId) as Array<{ administrasi: string }>;
+    .all(documentId) as Array<{ administrasi: string }>;
 
   if (steps.length > 0) {
     throw new ApiError(
@@ -153,10 +153,10 @@ export function deleteTemplate(templateId: string): void {
       steps.map((step) => ({ name: step.administrasi })),
     );
   }
-  db.prepare("DELETE FROM templates WHERE id = ?").run(templateId);
+  db.prepare("DELETE FROM documents WHERE id = ?").run(documentId);
 }
 
-export function deleteTemplatesMany(ids: string[]): number {
+export function deleteDocumentsMany(ids: string[]): number {
   const unique = Array.from(new Set(ids));
   if (unique.length === 0) return 0;
 
@@ -164,24 +164,24 @@ export function deleteTemplatesMany(ids: string[]): number {
   const placeholders = unique.map(() => "?").join(",");
   const used = db
     .prepare(
-      `SELECT DISTINCT t.name AS template
-       FROM templates t
-       JOIN administrasi_steps s ON s.template_id = t.id
+      `SELECT DISTINCT t.name AS document
+       FROM documents t
+       JOIN administrasi_steps s ON s.document_id = t.id
        WHERE t.id IN (${placeholders})
        ORDER BY t.name COLLATE NOCASE`,
     )
-    .all(...unique) as Array<{ template: string }>;
+    .all(...unique) as Array<{ document: string }>;
 
   if (used.length > 0) {
-    const names = used.map((row) => row.template);
+    const names = used.map((row) => row.document);
     throw new ApiError(
       409,
       `Documents masih dipakai pada administrasi: ${names.join(", ")}. Lepas dari administrasi terlebih dahulu.`,
-      { templates: names },
+      { documents: names },
     );
   }
 
-  const statement = db.prepare("DELETE FROM templates WHERE id = ?");
+  const statement = db.prepare("DELETE FROM documents WHERE id = ?");
   let deleted = 0;
   const transaction = db.transaction(() => {
     for (const id of unique) {
@@ -192,20 +192,20 @@ export function deleteTemplatesMany(ids: string[]): number {
   return deleted;
 }
 
-export function listVersions(templateId: string): TemplateVersion[] {
+export function listVersions(documentId: string): DocumentVersion[] {
   const rows = getDb()
     .prepare(
       `SELECT v.*, u.name AS created_by_name
-       FROM template_versions v
+       FROM document_versions v
        LEFT JOIN users u ON u.id = v.created_by
-       WHERE v.template_id = ?
+       WHERE v.document_id = ?
        ORDER BY v.version DESC`,
     )
-    .all(templateId) as Array<Record<string, unknown>>;
+    .all(documentId) as Array<Record<string, unknown>>;
 
   return rows.map((row) => ({
     id: String(row.id),
-    templateId: String(row.template_id),
+    documentId: String(row.document_id),
     version: Number(row.version),
     name: String(row.name),
     content: parseJson<DocumentContent>(row.content as string, { version: 1, blocks: [] }),
@@ -216,15 +216,15 @@ export function listVersions(templateId: string): TemplateVersion[] {
 }
 
 export function restoreVersion(
-  templateId: string,
+  documentId: string,
   version: number,
   userId: string | null,
-): TemplateRecord {
-  const target = listVersions(templateId).find((item) => item.version === version);
+): DocumentRecord {
+  const target = listVersions(documentId).find((item) => item.version === version);
   if (!target) throw new ApiError(404, "Versi tidak ditemukan.");
 
-  return updateTemplate(
-    templateId,
+  return updateDocument(
+    documentId,
     {
       name: target.name,
       description: target.name,
@@ -236,12 +236,12 @@ export function restoreVersion(
   );
 }
 
-export function getTemplateUsage(templateId: string): Array<{ administrasi: string }> {
+export function getDocumentUsage(documentId: string): Array<{ administrasi: string }> {
   return getDb()
     .prepare(
       `SELECT a.name AS administrasi FROM administrasi_steps s
        JOIN administrasi a ON a.id = s.administrasi_id
-       WHERE s.template_id = ?`,
+       WHERE s.document_id = ?`,
     )
-    .all(templateId) as Array<{ administrasi: string }>;
+    .all(documentId) as Array<{ administrasi: string }>;
 }

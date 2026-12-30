@@ -36,9 +36,9 @@ export function getAdministrasi(id: string): AdminstrasiDetail | null {
 
   const steps = getDb()
     .prepare(
-      `SELECT s.*, t.name AS template_name
+      `SELECT s.*, t.name AS document_name
        FROM administrasi_steps s
-       LEFT JOIN templates t ON t.id = s.template_id
+       LEFT JOIN documents t ON t.id = s.document_id
        WHERE s.administrasi_id = ?
        ORDER BY s.position`,
     )
@@ -62,8 +62,8 @@ function validateReferences(input: AdministrasiInput): void {
   }
 
   for (const step of input.steps) {
-    const template = db.prepare("SELECT 1 FROM templates WHERE id = ?").get(step.templateId);
-    if (!template) throw new ApiError(422, `Documents untuk step "${step.name}" tidak ditemukan.`);
+    const document = db.prepare("SELECT 1 FROM documents WHERE id = ?").get(step.documentId);
+    if (!document) throw new ApiError(422, `Documents untuk step "${step.name}" tidak ditemukan.`);
   }
 
   const keys = new Set<string>();
@@ -79,10 +79,10 @@ function writeSteps(administrasiId: string, input: AdministrasiInput): void {
   const db = getDb();
   db.prepare("DELETE FROM administrasi_steps WHERE administrasi_id = ?").run(administrasiId);
   const insert = db.prepare(
-    "INSERT INTO administrasi_steps (id, administrasi_id, template_id, name, position) VALUES (?, ?, ?, ?, ?)",
+    "INSERT INTO administrasi_steps (id, administrasi_id, document_id, name, position) VALUES (?, ?, ?, ?, ?)",
   );
   input.steps.forEach((step, index) => {
-    insert.run(step.id ?? createId("stp"), administrasiId, step.templateId, step.name, index);
+    insert.run(step.id ?? createId("stp"), administrasiId, step.documentId, step.name, index);
   });
 }
 
@@ -210,7 +210,7 @@ export function duplicateAdministrasi(id: string): AdminstrasiDetail {
     fields: existing.administrasi.fields.map((field) => ({ ...field })),
     steps: existing.steps.map((step) => ({
       name: step.name,
-      templateId: step.templateId ?? "",
+      documentId: step.documentId ?? "",
     })),
   });
 }

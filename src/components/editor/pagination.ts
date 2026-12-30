@@ -871,10 +871,22 @@ export function computePagination(editor: Editor, layout: PageLayoutPx): Paginat
   // where it starts, so sections can use their own paper, orientation and
   // margins without touching earlier pages.
   const blockDecorations = topBlocks.flatMap((block) => {
-    if (block.node.type.name === "image" || block.node.type.name === "pageBreakNode") {
+    if (block.node.type.name === "pageBreakNode") return [];
+    const frame = frameAt(blockPage.get(block.from) ?? 0);
+    if (block.node.type.name === "image") {
+      const wrap = String(block.node.attrs.wrap ?? "");
+      if (wrap === "square" || wrap === "tight" || wrap === "through") {
+        const side = String(block.node.attrs.wrapSide ?? "left") === "right" ? "right" : "left";
+        const property = side === "left" ? "margin-left" : "margin-right";
+        const value = side === "left" ? frame.marginLeft : frame.marginRight;
+        return [
+          Decoration.node(block.from, block.to, {
+            style: `${property}:${Math.round(value * 100) / 100}px`,
+          }),
+        ];
+      }
       return [];
     }
-    const frame = frameAt(blockPage.get(block.from) ?? 0);
     const contentWidth = Math.max(40, frame.width - frame.marginLeft - frame.marginRight);
     return [
       Decoration.node(block.from, block.to, {

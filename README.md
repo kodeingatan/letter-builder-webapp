@@ -1,6 +1,6 @@
 # Aksara — Platform Dokumen & Persuratan
 
-Aksara mengubah data administrasi menjadi surat dinas yang siap cetak. Susun sumber data, komponen dokumen, template, dan alur administrasi satu kali — lalu terbitkan surat per baris data dengan nomor otomatis, pratinjau langsung, ekspor DOCX, dan cetak/PDF dari tampilan yang sama.
+Aksara mengubah data administrasi menjadi surat dinas yang siap cetak. Susun sumber data, komponen dokumen, Documents, dan alur administrasi satu kali — lalu terbitkan surat per baris data dengan nomor otomatis, pratinjau langsung, ekspor DOCX, dan cetak/PDF dari tampilan yang sama.
 
 Dibangun untuk organisasi pemerintahan, sekolah, kampus, dan unit kerja yang masih menyalin data pegawai ke Word satu per satu.
 
@@ -14,7 +14,7 @@ Lima lapisan yang saling terhubung:
 | --- | --- | --- |
 | **Global Tables** | Data induk sebagai baris dan field | Pegawai, Kegiatan |
 | **Components** | Blok dokumen reusable | Kop surat, tanda tangan, tabel pegawai |
-| **Templates** | Dokumen lengkap dengan variabel, loop, kondisi | Surat Perintah, Berita Acara |
+| **Documents** | Dokumen lengkap dengan variabel, loop, kondisi | Surat Perintah, Berita Acara |
 | **Administrasi** | Paket alur: banyak step + sumber data + pola nomor | SPPD (3 step) |
 | **Surat** | Instance per baris data, wizard + pratinjau | SP-005/DISPENDIK/XI/2026 |
 
@@ -44,7 +44,7 @@ database/
 ├─ migrations/                # file migrasi [timestamp]_[nama].ts
 └─ seeders/                   # file seeder data
    ├─ 01_demo.ts              # pengguna, settings, global tables
-   └─ 02_documents.ts         # components, templates, administrasi, surat
+   └─ 02_documents.ts         # components, documents, administrasi, surat
 src/
 ├─ app/
 │  ├─ page.tsx                 # landing page
@@ -53,7 +53,7 @@ src/
 │  │  ├─ page.tsx              # ringkasan & checklist onboarding
 │  │  ├─ tables/               # Global Tables list + editor
 │  │  ├─ components/           # Components list + editor
-│  │  ├─ templates/            # Templates list + editor
+│  │  ├─ documents/            # Documents list + editor
 │  │  ├─ administrasi/         # Alur & step builder
 │  │  ├─ surat/                # Daftar surat + wizard
 │  │  └─ settings/             # Instansi, pengguna, data & cadangan
@@ -67,7 +67,7 @@ src/
 ├─ features/
 │  ├─ global-tables/           # server + schema + workspace
 │  ├─ components/
-│  ├─ templates/
+│  ├─ documents/
 │  ├─ administrasi/
 │  ├─ surat/                   # workspace, wizard, DOCX, print
 │  └─ settings/                # organisasi, pengguna, backup/import/reset
@@ -83,8 +83,8 @@ data/letter-builder.db         # dibuat lewat db:migrate, tidak di-commit
 
 ### Model data singkat
 
-`global_tables → global_fields → global_records`  
-`templates → template_versions`  
+`global_tables → global_fields → global_records`
+`documents → document_versions`
 `administrasi → administrasi_steps`  
 `surat → surat_step_data` (override per step) dan `surat_versions` (snapshot)  
 `users → sessions`, `settings` (identitas instansi)
@@ -179,7 +179,7 @@ export default function seed(db: Db): void {
 
 - Kata sandi di-hash dengan **scrypt** + salt acak; token sesi acak 256-bit, hanya hash SHA-256 yang disimpan.
 - Cookie sesi `HttpOnly`, `SameSite=Lax`, `Secure` di produksi, berlaku 14 hari.
-- Setiap mutasi API memeriksa origin (`assertSameOrigin`) dan peran (`requireAdmin` untuk data master, template, hapus surat, dan pengaturan).
+- Setiap mutasi API memeriksa origin (`assertSameOrigin`) dan peran (`requireAdmin` untuk data master, Documents, hapus surat, dan pengaturan).
 - Semua input divalidasi zod di server; form juga memvalidasi di klien. Pesan error dikembalikan tanpa membocorkan detail internal.
 - Ekspresi dokumen tidak menggunakan `eval`/`Function`; hanya path, perbandingan, dan logika terbatas.
 - Backup/import/reset hanya untuk admin; impor divalidasi dan dijalankan dalam satu transaksi.
@@ -219,8 +219,8 @@ Ekspor PDF menggunakan dialog cetak browser (**Cetak / Simpan PDF**) dari halama
 ## Alur kerja yang disarankan
 
 1. **Global Tables** — impor/buat data pegawai dan kegiatan; tambahkan field yang dipakai surat.
-2. **Components** — buat kop surat dan blok tanda tangan sekali; ubah di satu tempat untuk semua template.
-3. **Templates** — susun dokumen, sisipkan variabel (`{{nama}}`, `{{surat.nomor}}`), loop tabel, dan kondisi.
+2. **Components** — buat kop surat dan blok tanda tangan sekali; ubah di satu tempat untuk semua Documents.
+3. **Documents** — susun dokumen, sisipkan variabel (`{{nama}}`, `{{surat.nomor}}`), loop tabel, dan kondisi.
 4. **Administrasi** — pilih sumber data, atur filter, pola nomor (`SP-{seq}/DISPENDIK/{romanMonth}/{year}`), lalu urutkan step.
 5. **Surat** — pilih baris data, isi field wizard, pantau pratinjau, ekspor DOCX atau cetak PDF, lalu selesaikan untuk mengunci nomor dan snapshot.
 
@@ -228,11 +228,11 @@ Ekspor PDF menggunakan dialog cetak browser (**Cetak / Simpan PDF**) dari halama
 
 ## Ide monetisasi & onboarding
 
-- **Paket berlangganan per instansi**: Starter (1 admin, 3 template, 100 surat/bulan), Pro (template tak terbatas, ekspor massal, riwayat versi), Enterprise (SSO, audit log, SLA).
+- **Paket berlangganan per instansi**: Starter (1 admin, 3 Documents, 100 surat/bulan), Pro (Documents tak terbatas, ekspor massal, riwayat versi), Enterprise (SSO, audit log, SLA).
 - **Add-on bernilai**: impor Excel/CSV otomatis, koneksi ke database kepegawaian (SIMPEG), e-signature, watermark/Qr verifikasi surat, portal tanda tangan.
-- **Onboarding berbayar**: paket "siap pakai" berisi template resmi per jenis instansi (sekolah, puskesmas, kecamatan) + pelatihan 2 jam.
+- **Onboarding berbayar**: paket "siap pakai" berisi dokumen resmi per jenis instansi (sekolah, puskesmas, kecamatan) + pelatihan 2 jam.
 - **Pendekatan akuisisi**: mulai dari satu jenis surat yang paling menyakitkan (SPPD atau surat tugas massal), tunjukkan penghematan waktu per surat, lalu ekspansi ke seluruh administrasi.
-- **Retensi**: checklist persiapan di dashboard, email ringkasan mingguan (surat draft, template berubah), dan backup otomatis ke object storage.
+- **Retensi**: checklist persiapan di dashboard, email ringkasan mingguan (surat draft, Documents berubah), dan backup otomatis ke object storage.
 - **Kepercayaan**: halaman status, kebijakan retensi data, dan opsi ekspor penuh kapan saja — penting untuk sektor publik.
 
 ---

@@ -96,22 +96,22 @@ export function ImportDocumentButton({
     try {
       const formData = new FormData();
       formData.append("file", file);
-      const response = await fetch("/api/templates/import", {
+      const response = await fetch("/api/documents/import", {
         method: "POST",
         body: formData,
       });
       const payload = (await response.json().catch(() => null)) as {
-        template?: { id: string; name: string };
+        document?: { id: string; name: string };
         format?: string;
         warnings?: string[];
         stats?: { images: number; words: number };
         error?: string;
       } | null;
-      if (!response.ok || !payload?.template) {
+      if (!response.ok || !payload?.document) {
         setError(payload?.error ?? "Gagal mengimpor dokumen.");
         return;
       }
-      const template = payload.template;
+      const document = payload.document;
       const stats = payload.stats;
       const summary = [
         payload.format ? payload.format.toUpperCase() : null,
@@ -122,14 +122,14 @@ export function ImportDocumentButton({
         .join(" · ");
       toast.success(
         "Dokumen berhasil diimpor",
-        summary ? `${template.name} · ${summary}` : template.name,
+        summary ? `${document.name} · ${summary}` : document.name,
       );
       if (payload.warnings && payload.warnings.length > 0) {
         toast.info("Catatan impor", payload.warnings.slice(0, 3).join(" "));
       }
       setOpen(false);
       reset();
-      router.push(`/app/documents/${template.id}`);
+      router.push(`/app/documents/${document.id}`);
       router.refresh();
     } catch {
       setError("Koneksi gagal. Periksa jaringan lalu coba lagi.");

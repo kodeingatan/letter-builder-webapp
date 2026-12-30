@@ -1,26 +1,26 @@
 import type { Metadata } from "next";
 import { getCurrentUser } from "@/lib/auth";
-import { listTemplates } from "@/features/templates/server";
-import { TemplatesIndex } from "@/features/templates/templates-index";
+import { listDocuments } from "@/features/documents/server";
+import { DocumentsIndex } from "@/features/documents/documents-index";
 
 export const metadata: Metadata = { title: "Documents" };
 export const dynamic = "force-dynamic";
 
-export default async function TemplatesPage() {
-  const [templates, user] = await Promise.all([
-    Promise.resolve(listTemplates()),
+export default async function DocumentsPage() {
+  const [documents, user] = await Promise.all([
+    Promise.resolve(listDocuments()),
     getCurrentUser(),
   ]);
 
   return (
-    <TemplatesIndex
-      templates={templates.map((template) => ({
-        id: template.id,
-        name: template.name,
-        description: template.description,
-        updatedAt: template.updatedAt,
-        usageCount: template.usageCount ?? 0,
-        paper: template.page.paper,
+    <DocumentsIndex
+      documents={documents.map((document) => ({
+        id: document.id,
+        name: document.name,
+        description: document.description,
+        updatedAt: document.updatedAt,
+        usageCount: document.usageCount ?? 0,
+        paper: document.page.paper,
       }))}
       canDelete={user?.role === "admin"}
     />

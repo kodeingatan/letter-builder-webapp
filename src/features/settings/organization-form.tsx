@@ -120,7 +120,7 @@ export function OrganizationForm({
 
         <SectionCard
           title="Penanda tangan"
-          description="Data default untuk blok tanda tangan pada template."
+          description="Data default untuk blok tanda tangan pada Documents."
         >
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Nama lengkap">

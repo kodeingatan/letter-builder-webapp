@@ -3,7 +3,7 @@ import {
   convertUploadToDocument,
   MAX_IMPORT_BYTES,
 } from "@/features/documents-import/convert";
-import { createTemplate } from "@/features/templates/server";
+import { createDocument } from "@/features/documents/server";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -47,7 +47,7 @@ export const POST = withApi(async (request) => {
   }
 
   const description = `Diimpor dari ${fileName} (${converted.format.toUpperCase()}).`.slice(0, 240);
-  const template = createTemplate(
+  const document = createDocument(
     {
       name: converted.title,
       description,
@@ -59,7 +59,7 @@ export const POST = withApi(async (request) => {
 
   return jsonOk(
     {
-      template,
+      document,
       format: converted.format,
       warnings: converted.warnings,
       stats: converted.stats,

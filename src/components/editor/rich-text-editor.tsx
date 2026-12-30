@@ -29,6 +29,7 @@ import {
   ResizableImage,
 } from "./image-formatting";
 import { ImageToolbarPanel } from "./image-toolbar";
+import { ImageResizeOverlay } from "./image-resize-overlay";
 import { mergeAttributes, Node as TiptapNode, type Editor } from "@tiptap/core";
 import {
   AlignCenter,
@@ -2040,6 +2041,11 @@ export function RichTextEditor({
         const slot = node.dataset.hfMeasure;
         if (slot !== "header" && slot !== "footer") return;
         const pageIndex = Math.max(0, Number(node.dataset.hfMeasurePage) || 0);
+        if (node.dataset.hfEmpty === "1") {
+          heights[slot === "header" ? "top" : "bottom"][pageIndex] = 0;
+          measured += 1;
+          return;
+        }
         const height = node.getBoundingClientRect().height / Math.max(0.1, zoomScale);
         if (!Number.isFinite(height) || height <= 0) return;
         heights[slot === "header" ? "top" : "bottom"][pageIndex] =
@@ -4794,6 +4800,10 @@ export function RichTextEditor({
         onConfirm={confirmWrapLoop}
         onClose={() => setWrapDialogOpen(false)}
       />
+
+      {activeEditor && state?.inImage && !readOnly ? (
+        <ImageResizeOverlay key={hfEditing ? "hf" : "main"} editor={activeEditor} />
+      ) : null}
 
       {quickInsert ? (
         <InsertPalette

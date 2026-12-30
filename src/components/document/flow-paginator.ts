@@ -61,6 +61,24 @@ function removeTrailingBreaks(element: Element): void {
   }
 }
 
+function fillEmptyParagraph(paragraph: Element): void {
+  if (
+    paragraph.querySelector(
+      "img, table, svg, video, canvas, iframe, input, hr, br",
+    )
+  ) {
+    return;
+  }
+  const text = (paragraph.textContent ?? "").replace(/ /g, " ").trim();
+  if (text) return;
+  paragraph.appendChild(paragraph.ownerDocument.createElement("br"));
+}
+
+function preserveEmptyParagraphs(root: ParentNode): void {
+  if (root instanceof Element && root.matches("p")) fillEmptyParagraph(root);
+  root.querySelectorAll("p").forEach(fillEmptyParagraph);
+}
+
 function hasRenderableContent(element: Element): boolean {
   if (element.matches("img, table, svg, video, canvas, iframe, input, hr")) return true;
   if (element.querySelector("img, table, svg, video, canvas, iframe, input, hr")) return true;
@@ -71,6 +89,7 @@ function hasRenderableContent(element: Element): boolean {
 export function htmlToFlowEntries(html: string): FlowEntry[] {
   const root = document.createElement("div");
   root.innerHTML = html;
+  preserveEmptyParagraphs(root);
   const entries: FlowEntry[] = [];
   for (const node of Array.from(root.childNodes)) {
     if (node instanceof Element) {
@@ -112,7 +131,9 @@ export function extractFlowEntries(
       for (const node of nodes) {
         if (node instanceof Element) {
           if (node.tagName === "SCRIPT" || node.tagName === "STYLE") continue;
-          entries.push(node.cloneNode(true) as Element);
+          const clone = node.cloneNode(true) as Element;
+          preserveEmptyParagraphs(clone);
+          entries.push(clone);
         } else if (node.textContent?.trim()) {
           const paragraph = document.createElement("p");
           paragraph.textContent = node.textContent;
@@ -121,7 +142,9 @@ export function extractFlowEntries(
       }
       continue;
     }
-    entries.push(child.cloneNode(true) as Element);
+    const clone = child.cloneNode(true) as Element;
+    preserveEmptyParagraphs(clone);
+    entries.push(clone);
   }
   return entries;
 }
@@ -177,7 +200,18 @@ export function paginateFlowEntries(
     return { height, marginTop, marginBottom, extent: height + marginTop + marginBottom };
   };
 
+  const isFloatingImage = (node: Element): boolean => {
+    if (node.tagName !== "IMG") return false;
+    const wrap = node.getAttribute("data-wrap");
+    if (wrap === "square" || wrap === "tight" || wrap === "through") return true;
+    const floatStyle = (node.getAttribute("style") ?? "").toLowerCase();
+    return /(?:^|;)\s*float\s*:\s*(?:left|right)/.test(floatStyle);
+  };
+
   const measureNode = (node: Element): NodeMeasurement => {
+    if (isFloatingImage(node)) {
+      return { height: 0, marginTop: 0, marginBottom: 0, extent: 0 };
+    }
     const clone = mountClone(node);
     return measureElement(clone);
   };
@@ -416,12 +450,14 @@ export function paginateFlowEntries(
 
   const pages: string[][] = [[]];
   let consumed = 0;
+  let lastMarginBottom = 0;
   const current = () => pages[pages.length - 1];
   const pageHeight = (pageIndex: number) =>
     options.usableHeightForPage?.(pageIndex) ?? options.usableHeight;
   const startPage = () => {
     pages.push([]);
     consumed = 0;
+    lastMarginBottom = 0;
   };
 
   try {
@@ -436,17 +472,21 @@ export function paginateFlowEntries(
         if (!node) continue;
         const measurement = measureNode(node);
         const blank = current().length === 0;
+        const collapsedTop = Math.max(0, measurement.marginTop - lastMarginBottom);
+        const added = measurement.height + measurement.marginBottom + collapsedTop;
         const available = pageHeight(pages.length - 1) - consumed;
 
-        if (measurement.extent <= available + FIT_TOLERANCE) {
+        if (added <= available + FIT_TOLERANCE) {
           current().push(node.outerHTML);
-          consumed += measurement.extent;
+          consumed += added;
+          lastMarginBottom = measurement.marginBottom;
           continue;
         }
 
         const canSplit = isTable(node) || isList(node) || Boolean(node.textContent?.trim());
         if (canSplit) {
-          const budget = available - measurement.marginTop - measurement.marginBottom;
+          const topSpace = blank ? measurement.marginTop : collapsedTop;
+          const budget = available - topSpace - measurement.marginBottom;
           const split = blank
             ? splitNode(node, pageHeight(pages.length - 1) - measurement.marginTop - measurement.marginBottom, true)
             : splitNode(node, budget, false);
@@ -454,7 +494,9 @@ export function paginateFlowEntries(
             const headClone = mountClone(split.head);
             const headMeasurement = measureElement(headClone);
             current().push(split.head.outerHTML);
-            consumed += headMeasurement.extent;
+            const headTop = Math.max(0, headMeasurement.marginTop - lastMarginBottom);
+            consumed += headMeasurement.height + headMeasurement.marginBottom + headTop;
+            lastMarginBottom = headMeasurement.marginBottom;
             if (split.tail instanceof HTMLElement && !split.tail.style.marginTop) {
               split.tail.style.marginTop = "0px";
             }
@@ -471,7 +513,8 @@ export function paginateFlowEntries(
         }
 
         current().push(node.outerHTML);
-        consumed += measurement.extent;
+        consumed += added;
+        lastMarginBottom = measurement.marginBottom;
       }
     }
   } finally {

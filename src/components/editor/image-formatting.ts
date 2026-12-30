@@ -445,9 +445,7 @@ export function buildImageStyle(raw: ImageAttrs): string {
   } else if (
     attrs.wrap === "square" ||
     attrs.wrap === "tight" ||
-    attrs.wrap === "through" ||
-    attrs.wrap === "behind" ||
-    attrs.wrap === "front"
+    attrs.wrap === "through"
   ) {
     const side = attrs.wrapSide === "right" ? "right" : "left";
     float = side;
@@ -455,15 +453,17 @@ export function buildImageStyle(raw: ImageAttrs): string {
       side === "left"
         ? `6px ${attrs.wrapDistance}px 6px 0`
         : `6px 0 6px ${attrs.wrapDistance}px`;
-    if (attrs.wrap === "behind" || attrs.wrap === "front") {
-      positionRelative = true;
-      zIndex =
-        attrs.zIndex !== 0
-          ? attrs.zIndex
-          : attrs.wrap === "behind"
-            ? -1
-            : 2;
-    }
+  } else if (attrs.wrap === "behind" || attrs.wrap === "front") {
+    positionRelative = true;
+    zIndex =
+      attrs.zIndex !== 0
+        ? attrs.zIndex
+        : attrs.wrap === "behind"
+          ? -1
+          : 2;
+    margin = attrs.height
+      ? `6px auto -${attrs.height + 6}px`
+      : "6px auto";
   } else if (attrs.wrap === "topBottom") {
     clear = "both";
     margin =

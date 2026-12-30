@@ -99,6 +99,7 @@ interface DocxContext {
   imageCount: number;
   numberingCounters: Map<string, Map<number, number>>;
   tableMaxWidth?: number;
+  inTableCell?: boolean;
   nextSectionByParagraph?: Map<XmlNode, PageConfig>;
 }
 
@@ -110,6 +111,7 @@ interface NumberingLevel {
 
 type InlinePiece =
   | { kind: "html"; html: string }
+  | { kind: "block"; html: string }
   | { kind: "image"; html: string }
   | { kind: "pageBreak" };
 
@@ -781,16 +783,17 @@ function buildPageStyle(
     styles.push(`text-align:${para.align}`);
   }
   if (para.line !== undefined) {
+    const singleLineFactor = 1.15;
     const value =
       !para.lineRule || para.lineRule === "auto"
-        ? para.line / 240
+        ? (para.line / 240) * singleLineFactor
         : para.line / Math.max(1, baseFontSize * 20);
     const baseLine =
       basePara.line !== undefined
         ? !basePara.lineRule || basePara.lineRule === "auto"
-          ? basePara.line / 240
+          ? (basePara.line / 240) * singleLineFactor
           : basePara.line / Math.max(1, baseFontSize * 20)
-        : 1.15;
+        : singleLineFactor;
     if (Math.abs(value - baseLine) > 0.02) {
       styles.push(`line-height:${Math.round(value * 100) / 100}`);
     }
@@ -916,6 +919,8 @@ function finalizeInlinePieces(tokens: InlineToken[]): InlinePiece[] {
   return pieces;
 }
 
+type ImageWrap = "square" | "tight" | "through" | "topBottom" | "front" | "behind";
+
 function imageHtmlFromAsset(
   asset: ImageAsset | undefined,
   options: {
@@ -923,23 +928,52 @@ function imageHtmlFromAsset(
     width?: number;
     height?: number;
     alt?: string;
+    wrap?: ImageWrap;
+    wrapSide?: "left" | "right";
+    wrapDistance?: number;
   },
 ): string | null {
   if (!asset?.url) return null;
   const width = options.width ?? asset.width;
   const height = options.height ?? asset.height;
   const align = options.align;
+  const wrap = options.wrap;
+  const floating = wrap === "square" || wrap === "tight" || wrap === "through";
   const styles: string[] = ["display:block", "max-width:100%"];
   if (width) styles.push(`width:${Math.round(width)}px`);
   if (height) styles.push(`height:${Math.round(height)}px`);
   styles.push(`border-radius:4px`);
-  styles.push(
-    align === "center"
-      ? "margin:6px auto"
-      : align === "right"
-        ? "margin:6px 0 6px auto"
-        : "margin:6px auto 6px 0",
-  );
+  if (floating) {
+    const side = options.wrapSide === "right" ? "right" : "left";
+    const distance = Math.max(0, Math.round(options.wrapDistance ?? 12));
+    styles.push(`float:${side}`);
+    styles.push(
+      side === "left"
+        ? `margin:6px ${distance}px 6px 0`
+        : `margin:6px 0 6px ${distance}px`,
+    );
+  } else if (wrap === "topBottom") {
+    styles.push("clear:both");
+    styles.push(
+      align === "center"
+        ? "margin:6px auto"
+        : align === "right"
+          ? "margin:6px 0 6px auto"
+          : "margin:6px auto 6px 0",
+    );
+  } else if (wrap === "front" || wrap === "behind") {
+    styles.push("position:relative");
+    styles.push(`z-index:${wrap === "front" ? 2 : -1}`);
+    styles.push(height ? `margin:6px auto -${Math.round(height) + 6}px` : "margin:6px auto");
+  } else {
+    styles.push(
+      align === "center"
+        ? "margin:6px auto"
+        : align === "right"
+          ? "margin:6px 0 6px auto"
+          : "margin:6px auto 6px 0",
+    );
+  }
   const attrs = [
     `src="${escapeAttr(asset.url)}"`,
     `alt="${escapeAttr(options.alt ?? "")}"`,
@@ -947,19 +981,62 @@ function imageHtmlFromAsset(
   ];
   if (width) attrs.push(`width="${Math.round(width)}"`);
   if (height) attrs.push(`height="${Math.round(height)}"`);
-  if (align !== "left") attrs.push(`data-align="${align}"`);
+  if (floating) {
+    attrs.push(`data-wrap="${wrap}"`);
+    if (options.wrapSide === "right") attrs.push(`data-wrap-side="right"`);
+    const distance = Math.max(0, Math.round(options.wrapDistance ?? 12));
+    if (distance !== 12) attrs.push(`data-wrap-distance="${distance}"`);
+  } else if (wrap === "topBottom") {
+    attrs.push(`data-wrap="topBottom"`);
+    if (align !== "left") attrs.push(`data-align="${align}"`);
+  } else if (wrap === "front" || wrap === "behind") {
+    attrs.push(`data-wrap="${wrap}"`);
+    if (align !== "left") attrs.push(`data-align="${align}"`);
+  } else if (align !== "left") {
+    attrs.push(`data-align="${align}"`);
+  }
   return `<img ${attrs.join(" ")}>`;
 }
 
-function extractDrawingImages(node: XmlNode, inline: InlineContext): string[] {
-  const images: string[] = [];
-  const blips = findAllDescendants(node, "blip");
-  const imageDatas = findAllDescendants(node, "imagedata");
+function anchorWrapInfo(node: XmlNode): {
+  wrap?: ImageWrap;
+  wrapSide?: "left" | "right";
+  wrapDistance?: number;
+} {
+  const anchor = node.tag === "anchor" ? node : findDescendant(node, "anchor");
+  if (!anchor) return {};
+  const hasWrap = (tag: string) =>
+    Boolean(anchor.children?.some((child) => child.tag === tag)) ||
+    Boolean(findDescendant(anchor, tag));
+  if (hasWrap("wrapSquare") || hasWrap("wrapTight") || hasWrap("wrapThrough")) {
+    const wrap: ImageWrap = hasWrap("wrapSquare")
+      ? "square"
+      : hasWrap("wrapTight")
+        ? "tight"
+        : "through";
+    const posH = findDescendant(anchor, "positionH");
+    const align = (attr(findDescendant(posH, "align"), "val") ?? "").toLowerCase();
+    const offset = parseNumber(textOf(findDescendant(posH, "posOffset"))) ?? 0;
+    const side: "left" | "right" =
+      align === "right" || (align !== "left" && offset / 9525 > 260) ? "right" : "left";
+    const dist = parseNumber(attr(anchor, side === "left" ? "distR" : "distL"));
+    return {
+      wrap,
+      wrapSide: side,
+      wrapDistance: dist !== undefined ? dist / 9525 : 12,
+    };
+  }
+  if (hasWrap("wrapTopAndBottom")) return { wrap: "topBottom" };
+  if (hasWrap("wrapNone")) {
+    return { wrap: attr(anchor, "behindDoc") === "1" ? "behind" : "front" };
+  }
+  return {};
+}
+
+function imageSizeFromDrawing(node: XmlNode): { width?: number; height?: number } {
   const extentNodes = findAllDescendants(node, "extent").filter(
     (item) => attr(item, "cx") && attr(item, "cy"),
   );
-  const docPr = findDescendant(node, "docPr") ?? findDescendant(node, "cNvPr");
-  const alt = attr(docPr, "descr") ?? attr(docPr, "title") ?? attr(docPr, "name") ?? "";
   let extent = extentNodes[0];
   if (!extent) {
     const extNodes = findAllDescendants(node, "ext").filter(
@@ -969,8 +1046,20 @@ function extractDrawingImages(node: XmlNode, inline: InlineContext): string[] {
   }
   const cx = parseNumber(attr(extent, "cx"));
   const cy = parseNumber(attr(extent, "cy"));
-  const width = cx ? cx / 9525 : undefined;
-  const height = cy ? cy / 9525 : undefined;
+  return {
+    width: cx ? cx / 9525 : undefined,
+    height: cy ? cy / 9525 : undefined,
+  };
+}
+
+function extractDrawingImages(node: XmlNode, inline: InlineContext): string[] {
+  const images: string[] = [];
+  const blips = findAllDescendants(node, "blip");
+  const imageDatas = findAllDescendants(node, "imagedata");
+  const docPr = findDescendant(node, "docPr") ?? findDescendant(node, "cNvPr");
+  const alt = attr(docPr, "descr") ?? attr(docPr, "title") ?? attr(docPr, "name") ?? "";
+  const { width, height } = imageSizeFromDrawing(node);
+  const wrapInfo = anchorWrapInfo(node);
 
   for (const blip of blips) {
     const relId = attr(blip, "embed") ?? attr(blip, "link");
@@ -981,6 +1070,7 @@ function extractDrawingImages(node: XmlNode, inline: InlineContext): string[] {
       width,
       height,
       alt,
+      ...wrapInfo,
     });
     if (html) images.push(html);
   }
@@ -993,10 +1083,57 @@ function extractDrawingImages(node: XmlNode, inline: InlineContext): string[] {
       width,
       height,
       alt,
+      ...wrapInfo,
     });
     if (html) images.push(html);
   }
   return images;
+}
+
+function extractShapeLine(node: XmlNode): string | null {
+  const geom = findDescendant(node, "prstGeom");
+  const prst = (attr(geom, "prst") ?? "").toLowerCase();
+  if (!prst || (!prst.includes("line") && !prst.includes("connector"))) return null;
+  const { width, height } = imageSizeFromDrawing(node);
+  if (!width || width < 4) return null;
+  if (height && height > width) return null;
+  const lineNode = findDescendant(node, "ln");
+  const lineWidthEmu = parseNumber(attr(lineNode, "w")) ?? 9525;
+  const lineWidth = Math.max(0.5, lineWidthEmu / 9525);
+  const compound = (attr(lineNode, "cmpd") ?? "").toLowerCase();
+  const borderStyle =
+    compound === "double" ||
+    compound === "thickthin" ||
+    compound === "thinthick" ||
+    compound === "triple"
+      ? "double"
+      : "solid";
+  const colorNode = findDescendant(lineNode, "srgbClr");
+  const color = attr(colorNode, "val") ? `#${attr(colorNode, "val")}` : "#000000";
+  const style = [
+    "margin:0",
+    "padding:0",
+    "height:16px",
+    "min-height:0",
+    "line-height:0",
+    "font-size:0",
+    `border-top:${Math.round(lineWidth * 100) / 100}px ${borderStyle} ${color}`,
+    `width:${Math.round(width)}px`,
+    "max-width:100%",
+  ].join(";");
+  return `<p style="${style}"></p>`;
+}
+
+function drawingPieces(node: XmlNode, inline: InlineContext): InlinePiece[] {
+  const result: InlinePiece[] = [];
+  const images = extractDrawingImages(node, inline);
+  if (images.length > 0) {
+    for (const html of images) result.push({ kind: "image", html });
+    return result;
+  }
+  const line = extractShapeLine(node);
+  if (line) result.push({ kind: "block", html: line });
+  return result;
 }
 
 function piecesFromRun(run: XmlNode, inline: InlineContext): InlineToken[] {
@@ -1061,9 +1198,13 @@ function piecesFromRun(run: XmlNode, inline: InlineContext): InlineToken[] {
       case "drawing":
       case "pict":
       case "object": {
-        for (const html of extractDrawingImages(child, inline)) {
-          pieces.push({ kind: "image", html });
-        }
+        pieces.push(...drawingPieces(child, inline));
+        break;
+      }
+      case "AlternateContent": {
+        const choice = firstChild(child, "Choice") ?? firstChild(child, "Fallback");
+        const branch = choice ? firstChild(choice, "drawing") ?? firstChild(choice, "pict") ?? firstChild(choice, "object") : null;
+        if (branch) pieces.push(...drawingPieces(branch, inline));
         break;
       }
       default:
@@ -1097,6 +1238,11 @@ function piecesFromParagraphChildren(
   for (const child of children) {
     if (!child.tag) continue;
     switch (child.tag) {
+      case "AlternateContent": {
+        const choice = firstChild(child, "Choice") ?? firstChild(child, "Fallback");
+        if (choice) pieces.push(...piecesFromParagraphChildren(choice.children, inline));
+        break;
+      }
       case "pPr":
       case "bookmarkStart":
       case "bookmarkEnd":
@@ -1245,6 +1391,10 @@ function piecesFromParagraphChildren(
   return finalizeInlinePieces(pieces);
 }
 
+function trimTrailingInlineSpace(html: string): string {
+  return html.replace(/(?:\s|&nbsp;|&#160;|&emsp;)+(?=(?:<\/[a-z][^>]*>)*$)/gi, "");
+}
+
 function piecesToNormalBlocks(
   pieces: InlinePiece[],
   tag: string,
@@ -1254,9 +1404,10 @@ function piecesToNormalBlocks(
   let buffer = "";
   const flush = () => {
     if (!buffer) return;
-    const hasContent = buffer.replace(/<br>/g, "").trim().length > 0;
+    const cleaned = trimTrailingInlineSpace(buffer);
+    const hasContent = cleaned.replace(/<br>/g, "").trim().length > 0;
     if (hasContent) {
-      blocks.push(`<${tag}${attrs}>${buffer}</${tag}>`);
+      blocks.push(`<${tag}${attrs}>${cleaned}</${tag}>`);
     }
     buffer = "";
   };
@@ -1264,6 +1415,9 @@ function piecesToNormalBlocks(
   for (const piece of pieces) {
     if (piece.kind === "html") {
       buffer += piece.html;
+    } else if (piece.kind === "block") {
+      if (buffer) flush();
+      blocks.push(piece.html);
     } else if (piece.kind === "image") {
       if (buffer) flush();
       blocks.push(piece.html);
@@ -1331,6 +1485,7 @@ function sectionBreakAfterParagraph(node: XmlNode): boolean {
 function paragraphHasVisibleContent(pieces: InlinePiece[]): boolean {
   return pieces.some((piece) => {
     if (piece.kind === "image" || piece.kind === "pageBreak") return true;
+    if (piece.kind === "block") return true;
     const text = piece.html
       .replace(/<[^>]*>/g, "")
       .replace(/&nbsp;|&emsp;|&#160;/gi, "")
@@ -1353,6 +1508,12 @@ function renderParagraph(
     ...paraChain.map((style) => style.pPr),
     directPPr,
   );
+  if (ctx.inTableCell) {
+    const inheritedAfter = paraChain.some((style) => style.pPr.spaceAfter !== undefined);
+    const inheritedBefore = paraChain.some((style) => style.pPr.spaceBefore !== undefined);
+    if (directPPr.spaceAfter === undefined && !inheritedAfter) paraProps.spaceAfter = 0;
+    if (directPPr.spaceBefore === undefined && !inheritedBefore) paraProps.spaceBefore = 0;
+  }
   const paraRunBase: RunProps = mergeProps<RunProps>(
     ctx.docDefaults.rPr,
     ...paraChain.map((style) => style.rPr),
@@ -1402,9 +1563,9 @@ function renderParagraph(
     const imageBlocks: string[] = [];
     for (const piece of pieces) {
       if (piece.kind === "html") inlineHtml += piece.html;
-      else if (piece.kind === "image") imageBlocks.push(piece.html);
+      else if (piece.kind === "block" || piece.kind === "image") imageBlocks.push(piece.html);
     }
-    const itemHtml = `<p${attrs}>${inlineHtml}</p>${imageBlocks.join("")}`;
+    const itemHtml = `<p${attrs}>${trimTrailingInlineSpace(inlineHtml)}</p>${imageBlocks.join("")}`;
     return {
       normalBlocks: [],
       listInfo: { level, ordered, type, start, itemHtml },
@@ -1723,7 +1884,10 @@ function renderTable(tbl: XmlNode, ctx: DocxContext): string {
   for (const row of parsedRows) {
     for (const cell of row.cells) {
       const contentNodes = cell.node.children.filter((child) => child.tag !== "tcPr");
+      const previousInTableCell = ctx.inTableCell;
+      ctx.inTableCell = true;
       cell.html = renderBlocks(contentNodes, ctx) || "<p></p>";
+      ctx.inTableCell = previousInTableCell;
       cell.cellAttrs = [
         cell.colspan > 1 ? `colspan="${cell.colspan}"` : "",
         `colwidth="${cell.colwidth.join(",")}"`,

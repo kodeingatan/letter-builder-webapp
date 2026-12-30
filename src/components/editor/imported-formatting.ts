@@ -14,6 +14,18 @@ const BLOCK_STYLE_PROPERTIES = [
   "padding-left",
   "text-indent",
   "background-color",
+  "border",
+  "border-top",
+  "border-right",
+  "border-bottom",
+  "border-left",
+  "width",
+  "max-width",
+  "min-width",
+  "height",
+  "min-height",
+  "font-size",
+  "white-space",
 ];
 
 const TABLE_STYLE_PROPERTIES = [

@@ -101,7 +101,7 @@ export function AdministrasiIndex({
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         title="Administrasi"
-        description="Paket alur surat: beberapa step berurutan, masing-masing memakai satu template."
+        description="Paket alur surat: beberapa step berurutan, masing-masing memakai satu Documents."
         actions={canCreate ? <NewAdministrasiButton /> : null}
       />
 

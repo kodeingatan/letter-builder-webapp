@@ -71,7 +71,7 @@ export function NewComponentButton() {
         open={open}
         onClose={() => setOpen(false)}
         title="Component baru"
-        description="Component adalah blok reusable yang dapat dipakai di banyak template."
+        description="Component adalah blok reusable yang dapat dipakai di banyak Documents."
         size="sm"
         footer={
           <>

@@ -13,3 +13,6 @@ data/
 next-env.d.ts
 dev-server.log
 *.log
+.verify-tmp
+__pycache__/
+*.pyc

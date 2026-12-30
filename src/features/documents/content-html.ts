@@ -1,7 +1,7 @@
 import { blocksToHtml } from "@/lib/documents/blocks";
 import type { Block, DocumentContent } from "@/lib/documents/types";
 
-export interface TemplateExportComponent {
+export interface DocumentExportComponent {
   id: string;
   name: string;
   blocks: Block[];
@@ -9,7 +9,7 @@ export interface TemplateExportComponent {
 
 function expandBlocks(
   blocks: Block[],
-  components: Map<string, TemplateExportComponent>,
+  components: Map<string, DocumentExportComponent>,
   stack: Set<string>,
 ): Block[] {
   const expanded: Block[] = [];
@@ -39,10 +39,10 @@ function expandBlocks(
   return expanded;
 }
 
-/** Raw template HTML used by DOCX/PDF exports, with component refs expanded in place. */
-export function templateContentHtml(
+/** Raw document HTML used by DOCX/PDF exports, with component refs expanded in place. */
+export function documentContentHtml(
   content: DocumentContent,
-  components: TemplateExportComponent[] = [],
+  components: DocumentExportComponent[] = [],
 ): string {
   const componentMap = new Map(components.map((component) => [component.id, component]));
   const names = Object.fromEntries(components.map((component) => [component.id, component.name]));

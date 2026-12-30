@@ -110,7 +110,7 @@ export function ComponentDialog({
       open={open}
       onClose={onClose}
       title="Sisipkan component"
-      description="Component dimuat sebagai referensi. Perubahan pada component berlaku ke semua template."
+      description="Component dimuat sebagai referensi. Perubahan pada component berlaku ke semua Documents."
       size="md"
     >
       <SearchInput value={query} onChange={setQuery} placeholder="Cari component…" />

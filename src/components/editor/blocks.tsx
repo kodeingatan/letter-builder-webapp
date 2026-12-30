@@ -522,7 +522,7 @@ function TableBlockView({
       </table>
       {block.repeat && !readOnly ? (
         <p className="mt-1 text-[9.5px] text-success">
-          Baris kuning adalah template — akan diulang otomatis mengikuti data.
+          Baris kuning adalah baris contoh — akan diulang otomatis mengikuti data.
         </p>
       ) : null}
     </div>

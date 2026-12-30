@@ -123,7 +123,7 @@ export interface ComponentRecord {
   updatedAt: string;
 }
 
-export interface TemplateRecord {
+export interface DocumentRecord {
   id: string;
   name: string;
   description: string;
@@ -134,9 +134,9 @@ export interface TemplateRecord {
   usageCount?: number;
 }
 
-export interface TemplateVersion {
+export interface DocumentVersion {
   id: string;
-  templateId: string;
+  documentId: string;
   version: number;
   name: string;
   content: DocumentContent;
@@ -177,8 +177,8 @@ export interface AdministrasiRecord {
 export interface AdministrasiStep {
   id: string;
   administrasiId: string;
-  templateId: string | null;
-  templateName?: string | null;
+  documentId: string | null;
+  documentName?: string | null;
   name: string;
   position: number;
 }
@@ -345,7 +345,7 @@ export function mapComponent(row: Record<string, unknown>): ComponentRecord {
   };
 }
 
-export function mapTemplate(row: Record<string, unknown>): TemplateRecord {
+export function mapDocument(row: Record<string, unknown>): DocumentRecord {
   return {
     id: String(row.id),
     name: String(row.name),
@@ -386,8 +386,8 @@ export function mapStep(row: Record<string, unknown>): AdministrasiStep {
   return {
     id: String(row.id),
     administrasiId: String(row.administrasi_id),
-    templateId: row.template_id ? String(row.template_id) : null,
-    templateName: row.template_name ? String(row.template_name) : null,
+    documentId: row.document_id ? String(row.document_id) : null,
+    documentName: row.document_name ? String(row.document_name) : null,
     name: String(row.name),
     position: Number(row.position),
   };

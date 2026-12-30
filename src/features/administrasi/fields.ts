@@ -3,7 +3,7 @@ import { getDb, parseJson } from "@database";
 import type { LetterField } from "@/lib/entities";
 
 /**
- * Distinct wizard fields across every administrasi, used by the template
+ * Distinct wizard fields across every administrasi, used by the document
  * editor so `{{surat.*}}` variables are discoverable while authoring.
  */
 export function listAllLetterFields(): LetterField[] {

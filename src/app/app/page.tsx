@@ -15,7 +15,7 @@ import {
 import { getCurrentUser } from "@/lib/auth";
 import { listTables } from "@/features/global-tables/server";
 import { listComponents } from "@/features/components/server";
-import { listTemplates } from "@/features/templates/server";
+import { listDocuments } from "@/features/documents/server";
 import { listAdministrasi } from "@/features/administrasi/server";
 import { listSurat } from "@/features/surat/server";
 import { Badge } from "@/components/ui/badge";
@@ -25,11 +25,11 @@ export const metadata: Metadata = { title: "Ringkasan" };
 export const dynamic = "force-dynamic";
 
 export default async function DashboardPage() {
-  const [user, tables, components, templates, administrasi, letters] = await Promise.all([
+  const [user, tables, components, documents, administrasi, letters] = await Promise.all([
     getCurrentUser(),
     Promise.resolve(listTables()),
     Promise.resolve(listComponents()),
-    Promise.resolve(listTemplates()),
+    Promise.resolve(listDocuments()),
     Promise.resolve(listAdministrasi()),
     Promise.resolve(listSurat()),
   ]);
@@ -55,7 +55,7 @@ export default async function DashboardPage() {
     {
       label: "Buat Documents",
       detail: "Desain dokumen dengan variabel dinamis.",
-      done: templates.length > 0,
+      done: documents.length > 0,
       href: "/app/documents",
     },
     {
@@ -75,7 +75,7 @@ export default async function DashboardPage() {
   const progress = Math.round((completedSteps / steps.length) * 100);
 
   const stats = [
-    { label: "Documents", value: templates.length, icon: FileText, href: "/app/documents" },
+    { label: "Documents", value: documents.length, icon: FileText, href: "/app/documents" },
     { label: "Administrasi", value: administrasi.length, icon: Workflow, href: "/app/administrasi" },
     { label: "Surat", value: letters.length, icon: Send, href: "/app/surat" },
     { label: "Baris data", value: recordCount, icon: Table2, href: "/app/tables" },
@@ -278,7 +278,7 @@ export default async function DashboardPage() {
                 ))}
               </div>
               <p className="mt-2 text-[10.5px] leading-relaxed text-faint">
-                {pluralize(templates.length, "document")} · {pluralize(administrasi.length, "alur")} ·{" "}
+                {pluralize(documents.length, "dokumen")} · {pluralize(administrasi.length, "alur")} ·{" "}
                 {pluralize(letters.length, "surat")}
               </p>
             </section>

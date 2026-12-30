@@ -2,7 +2,7 @@
   "name": "letter-builder",
   "version": "1.0.0",
   "private": true,
-  "description": "Platform pembuat dokumen dan surat dinamis: Global Tables, Components, Templates, Administrasi, dan Surat.",
+  "description": "Platform pembuat dokumen dan surat dinamis: Global Tables, Components, Documents, Administrasi, dan Surat.",
   "scripts": {
     "dev": "next dev",
     "build": "next build",

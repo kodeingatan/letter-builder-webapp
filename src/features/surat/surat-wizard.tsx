@@ -657,7 +657,7 @@ export function SuratWizard({
                   <PaginatedDocument blocks={blocks} page={activeStep.page} />
                 </PreviewPaper>
                 <p className="pb-2 text-[10.5px] text-faint">
-                  {activeStep.templateName} · {blocks.length} blok dirender
+                  {activeStep.documentName} · {blocks.length} blok dirender
                 </p>
               </div>
             )}
@@ -836,7 +836,7 @@ export function SuratWizard({
                 <dt className="text-faint">Administrasi</dt>
                 <dd className="truncate">{administrasi.name}</dd>
                 <dt className="text-faint">Documents</dt>
-                <dd className="truncate">{activeStep?.templateName ?? "—"}</dd>
+                <dd className="truncate">{activeStep?.documentName ?? "—"}</dd>
                 <dt className="text-faint">Tanggal surat</dt>
                 <dd>{formatDate(data.tanggal)}</dd>
                 <dt className="text-faint">Dibuat</dt>
@@ -950,8 +950,8 @@ export function SuratWizard({
 
       <ConfirmDialog
         open={resetOverrideOpen}
-        title="Kembalikan ke template?"
-        description="Semua perubahan isi khusus pada step ini akan dihapus dan kembali mengikuti template."
+        title="Kembalikan ke Documents?"
+        description="Semua perubahan isi khusus pada step ini akan dihapus dan kembali mengikuti Documents."
         confirmLabel="Kembalikan"
         destructive
         loading={busy}

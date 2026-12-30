@@ -16,7 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { DEFAULT_PAGE, type Block, type PageConfig } from "@/lib/documents/types";
-import type { TemplateRecord, TemplateVersion } from "@/lib/entities";
+import type { DocumentRecord, DocumentVersion } from "@/lib/entities";
 import {
   blocksToHtml,
   blocksToText,
@@ -43,16 +43,16 @@ import type {
   TableOption,
 } from "@/components/editor/types";
 
-interface TemplateListItem {
+interface DocumentListItem {
   id: string;
   name: string;
   updatedAt: string;
   usageCount: number;
 }
 
-interface TemplateWorkspaceProps {
-  template: TemplateRecord;
-  templates: TemplateListItem[];
+interface DocumentWorkspaceProps {
+  document: DocumentRecord;
+  documents: DocumentListItem[];
   components: Array<ComponentOption & { blocks?: Block[] }>;
   tables: TableOption[];
   dataTables: EditorDataTable[];
@@ -62,21 +62,21 @@ interface TemplateWorkspaceProps {
 
 type UsageFilter = "all" | "used" | "unused";
 
-export function TemplateWorkspace({
-  template,
-  templates,
+export function DocumentWorkspace({
+  document,
+  documents,
   components,
   dataTables,
   canEdit,
-}: TemplateWorkspaceProps) {
+}: DocumentWorkspaceProps) {
   const router = useRouter();
   const toast = useToast();
 
-  const [name, setName] = useState(template.name);
-  const [description, setDescription] = useState(template.description);
-  const [page, setPage] = useState<PageConfig>(template.page);
+  const [name, setName] = useState(document.name);
+  const [description, setDescription] = useState(document.description);
+  const [page, setPage] = useState<PageConfig>(document.page);
   const [connections, setConnections] = useState<EditorConnection[]>(() => {
-    const saved = template.content.connections ?? [];
+    const saved = document.content.connections ?? [];
     return saved.map((item) => ({ ...item }));
   });
   const componentNames = useMemo(
@@ -119,7 +119,7 @@ export function TemplateWorkspace({
       },
     });
   const [html, setHtml] = useState(() =>
-    convertBlocks(template.content.blocks, template.content.connections ?? []),
+    convertBlocks(document.content.blocks, document.content.connections ?? []),
   );
   const [editorKey, setEditorKey] = useState(0);
   const [dirty, setDirty] = useState(false);
@@ -133,7 +133,7 @@ export function TemplateWorkspace({
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
-  const [versions, setVersions] = useState<TemplateVersion[]>([]);
+  const [versions, setVersions] = useState<DocumentVersion[]>([]);
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -152,7 +152,7 @@ export function TemplateWorkspace({
 
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
-    const list = templates
+    const list = documents
       .filter((item) => !term || item.name.toLowerCase().includes(term))
       .filter((item) =>
         usage === "all" ? true : usage === "used" ? item.usageCount > 0 : item.usageCount === 0,
@@ -160,23 +160,23 @@ export function TemplateWorkspace({
     return sort === "recent"
       ? list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       : list.sort((a, b) => a.name.localeCompare(b.name));
-  }, [templates, query, usage, sort]);
+  }, [documents, query, usage, sort]);
 
   useEffect(() => {
-    setHtml(convertBlocks(template.content.blocks, template.content.connections ?? []));
-    setConnections((template.content.connections ?? []).map((item) => ({ ...item })));
-    setPage(template.page);
-    setName(template.name);
-    setDescription(template.description);
+    setHtml(convertBlocks(document.content.blocks, document.content.connections ?? []));
+    setConnections((document.content.connections ?? []).map((item) => ({ ...item })));
+    setPage(document.page);
+    setName(document.name);
+    setDescription(document.description);
     setDirty(false);
     setEditorKey((current) => current + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [template.id]);
+  }, [document.id]);
 
   const save = async () => {
     setSaving(true);
     try {
-      const response = await fetch(`/api/templates/${template.id}`, {
+      const response = await fetch(`/api/documents/${document.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -193,7 +193,7 @@ export function TemplateWorkspace({
       });
       const payload = (await response.json()) as { error?: string; details?: unknown };
       if (!response.ok) {
-        toast.error(payload.error ?? "Gagal menyimpan template.");
+        toast.error(payload.error ?? "Gagal menyimpan Documents.");
         return;
       }
       setDirty(false);
@@ -210,8 +210,8 @@ export function TemplateWorkspace({
     setVersionsOpen(true);
     setVersionsLoading(true);
     try {
-      const response = await fetch(`/api/templates/${template.id}/versions`);
-      const payload = (await response.json()) as { versions?: TemplateVersion[]; error?: string };
+      const response = await fetch(`/api/documents/${document.id}/versions`);
+      const payload = (await response.json()) as { versions?: DocumentVersion[]; error?: string };
       if (!response.ok) {
         toast.error(payload.error ?? "Gagal memuat riwayat versi.");
         return;
@@ -223,31 +223,31 @@ export function TemplateWorkspace({
   };
 
   const restore = async (version: number) => {
-    const response = await fetch(`/api/templates/${template.id}/versions`, {
+    const response = await fetch(`/api/documents/${document.id}/versions`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ version }),
     });
     const payload = (await response.json()) as {
-      template?: TemplateRecord;
-      versions?: TemplateVersion[];
+      document?: DocumentRecord;
+      versions?: DocumentVersion[];
       error?: string;
     };
-    if (!response.ok || !payload.template) {
+    if (!response.ok || !payload.document) {
       toast.error(payload.error ?? "Gagal memulihkan versi.");
       return;
     }
     setHtml(
       convertBlocks(
-        payload.template.content.blocks,
-        payload.template.content.connections ?? [],
+        payload.document.content.blocks,
+        payload.document.content.connections ?? [],
       ),
     );
     setConnections(
-      (payload.template.content.connections ?? []).map((item) => ({ ...item })),
+      (payload.document.content.connections ?? []).map((item) => ({ ...item })),
     );
-    setPage(payload.template.page);
-    setName(payload.template.name);
+    setPage(payload.document.page);
+    setName(payload.document.name);
     setDirty(false);
     setEditorKey((current) => current + 1);
     setVersions(payload.versions ?? versions);
@@ -258,7 +258,7 @@ export function TemplateWorkspace({
   const remove = async () => {
     setDeleting(true);
     try {
-      const response = await fetch(`/api/templates/${template.id}`, { method: "DELETE" });
+      const response = await fetch(`/api/documents/${document.id}`, { method: "DELETE" });
       const payload = (await response.json()) as { error?: string };
       if (!response.ok) {
         toast.error(payload.error ?? "Gagal menghapus Documents.");
@@ -271,10 +271,10 @@ export function TemplateWorkspace({
     }
   };
 
-  const createTemplate = async () => {
+  const createDocument = async () => {
     setCreating(true);
     try {
-      const response = await fetch("/api/templates", {
+      const response = await fetch("/api/documents", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -293,12 +293,12 @@ export function TemplateWorkspace({
           page: DEFAULT_PAGE,
         }),
       });
-      const payload = (await response.json()) as { template?: TemplateRecord; error?: string };
-      if (!response.ok || !payload.template) {
+      const payload = (await response.json()) as { document?: DocumentRecord; error?: string };
+      if (!response.ok || !payload.document) {
         toast.error(payload.error ?? "Gagal membuat Documents.");
         return;
       }
-      router.push(`/app/documents/${payload.template.id}`);
+      router.push(`/app/documents/${payload.document.id}`);
       router.refresh();
     } finally {
       setCreating(false);
@@ -323,7 +323,7 @@ export function TemplateWorkspace({
     if (!canExport()) return;
     setExportingDocx(true);
     try {
-      const response = await fetch(`/api/templates/${template.id}/export?format=docx`);
+      const response = await fetch(`/api/documents/${document.id}/export?format=docx`);
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as { error?: string };
         toast.error(payload.error ?? "Gagal membuat DOCX.");
@@ -347,7 +347,7 @@ export function TemplateWorkspace({
 
   const exportPdf = () => {
     if (!canExport()) return;
-    window.open(`/print/templates/${template.id}?print=1`, "_blank", "noopener");
+    window.open(`/print/documents/${document.id}?print=1`, "_blank", "noopener");
   };
 
   return (
@@ -360,7 +360,7 @@ export function TemplateWorkspace({
           </span>
         }
         description={description || "Documents — variabel, loop, dan kondisi dievaluasi saat surat dibuat."}
-        breadcrumb={<span>Documents / {template.name}</span>}
+        breadcrumb={<span>Documents / {document.name}</span>}
         actions={
           <>
             <Button size="sm" variant="ghost" onClick={() => setDrawerOpen(true)}>
@@ -404,15 +404,15 @@ export function TemplateWorkspace({
                     label: "Duplikat Documents",
                     icon: Copy,
                     onSelect: async () => {
-                      const response = await fetch(`/api/templates/${template.id}/duplicate`, {
+                      const response = await fetch(`/api/documents/${document.id}/duplicate`, {
                         method: "POST",
                       });
-                      const payload = (await response.json()) as { template?: { id: string }; error?: string };
-                      if (!response.ok || !payload.template) {
+                      const payload = (await response.json()) as { document?: { id: string }; error?: string };
+                      if (!response.ok || !payload.document) {
                         toast.error(payload.error ?? "Gagal menduplikasi Documents.");
                         return;
                       }
-                      router.push(`/app/documents/${payload.template.id}`);
+                      router.push(`/app/documents/${payload.document.id}`);
                       router.refresh();
                     },
                   },
@@ -431,7 +431,7 @@ export function TemplateWorkspace({
       />
 
       <RichTextEditor
-        key={`${template.id}-${editorKey}`}
+        key={`${document.id}-${editorKey}`}
         variant="page"
         className="min-h-0 flex-1"
         value={html}
@@ -448,8 +448,8 @@ export function TemplateWorkspace({
         documentInfo={{
           author: "Administrator",
           fileName: `${name || "Documents"}.docx`,
-          filePath: `/app/documents/${template.id}`,
-          title: name || template.name,
+          filePath: `/app/documents/${document.id}`,
+          title: name || document.name,
         }}
         components={insertableComponents}
         dataTables={dataTables}
@@ -467,7 +467,7 @@ export function TemplateWorkspace({
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         title="Documents"
-        subtitle={`${templates.length} Documents`}
+        subtitle={`${documents.length} Documents`}
         filters={
           <div className="flex flex-col gap-2">
             <SearchInput value={query} onChange={setQuery} placeholder="Cari Documents…" />
@@ -498,7 +498,7 @@ export function TemplateWorkspace({
             size="sm"
             variant="primary"
             className="w-full"
-            onClick={createTemplate}
+            onClick={createDocument}
             loading={creating}
             disabled={!canEdit}
           >
@@ -513,9 +513,9 @@ export function TemplateWorkspace({
           filtered.map((item) => (
             <DrawerItem
               key={item.id}
-              active={item.id === template.id}
+              active={item.id === document.id}
               onClick={() => {
-                if (item.id === template.id) return;
+                if (item.id === document.id) return;
                 navigateTo(`/app/documents/${item.id}`);
               }}
               title={item.name}

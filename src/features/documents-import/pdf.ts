@@ -15,6 +15,7 @@ import type {
   PdfImageData,
   PdfLineData,
   PdfPageData,
+  PdfRuleData,
   PdfSpanData,
   PdfTableData,
 } from "./types";
@@ -78,11 +79,19 @@ interface PageTable {
   block: PdfTableData;
 }
 
-type PageItem = PageParagraph | PageImage | PageTable;
+interface PageRule {
+  kind: "rule";
+  bbox: [number, number, number, number];
+  block: PdfRuleData;
+}
+
+type PageItem = PageParagraph | PageImage | PageTable | PageRule;
 
 const FONT_ALIASES: Array<[RegExp, string]> = [
   [/^timesnewroman/i, "Times New Roman"],
   [/^times/i, "Times New Roman"],
+  [/^arialnarrow/i, "Arial Narrow"],
+  [/^arial.*narrow/i, "Arial Narrow"],
   [/^arial/i, "Arial"],
   [/^helvetica/i, "Arial"],
   [/^liberationsans/i, "Arial"],
@@ -171,6 +180,16 @@ function lineText(line: PdfLineData): string {
 
 function dominantSpan(line: PdfLineData): PdfSpanData {
   let best = line.spans[0];
+  if (!best) {
+    return {
+      text: "",
+      font: "Arial",
+      size: 12,
+      flags: 0,
+      color: "#000000",
+      bbox: line.bbox,
+    };
+  }
   let bestLength = -1;
   for (const span of line.spans) {
     if (span.text.length > bestLength) {
@@ -239,8 +258,17 @@ function canJoinLines(
 ): boolean {
   const previous = current[current.length - 1];
   if (!previous) return true;
-  const previousText = lineText(previous).trim();
-  const nextText = lineText(nextLine).trim();
+  const previousRaw = lineText(previous);
+  const nextRaw = lineText(nextLine);
+  if (/ {3,}/.test(previousRaw) || / {3,}/.test(nextRaw)) return false;
+  const previousText = previousRaw.trim();
+  const nextText = nextRaw.trim();
+  if (
+    /[:.;]$/.test(previousText) &&
+    /^(?:\d{1,3}|[a-zA-Z])[.)](?!\s)/.test(nextText)
+  ) {
+    return false;
+  }
   const previousIsList = LIST_MARKER_PATTERN.test(previousText);
   const nextIsList = LIST_MARKER_PATTERN.test(nextText);
   if (nextIsList) return false;
@@ -271,6 +299,60 @@ function canJoinLines(
     if (!isCenteredLine(previous, pageWidth) && centerDiff > maxSize) return true;
   }
   return false;
+}
+
+function mergeSameBaselineLines(blocks: PdfBlockData[]): PdfBlockData[] {
+  const merged: PdfBlockData[] = [];
+  for (const block of blocks) {
+    if (block.kind !== "line") {
+      merged.push(block);
+      continue;
+    }
+    const tolerance = Math.max(1.5, dominantStyle(block).size * 0.2);
+    let target: PdfLineData | undefined;
+    for (let index = merged.length - 1; index >= 0; index -= 1) {
+      const candidate = merged[index];
+      if (candidate.kind !== "line") break;
+      if (Math.abs(candidate.baseline! - block.baseline!) <= tolerance) {
+        target = candidate;
+        break;
+      }
+      if (candidate.bbox[1] < block.bbox[1] - 30) break;
+    }
+    if (!target) {
+      merged.push({ ...block, spans: [...block.spans] });
+      continue;
+    }
+    const spans = [...target.spans, ...block.spans].sort(
+      (left, right) => left.bbox[0] - right.bbox[0],
+    );
+    const withGaps: PdfSpanData[] = [];
+    for (const span of spans) {
+      const previous = withGaps[withGaps.length - 1];
+      if (previous) {
+        const gap = span.bbox[0] - previous.bbox[2];
+        const baseSize = Math.max(6, Math.min(previous.size || 10, span.size || 10));
+        if (gap > Math.max(1.5, baseSize * 0.28)) {
+          const count = clamp(Math.round(gap / (baseSize * 0.28)), 1, 48);
+          withGaps.push({
+            text: " ".repeat(count),
+            font: previous.font,
+            size: previous.size,
+            flags: 0,
+            color: previous.color,
+            bbox: [previous.bbox[2], previous.bbox[1], span.bbox[0], previous.bbox[3]],
+          });
+        }
+      }
+      withGaps.push(span);
+    }
+    target.spans = withGaps;
+    target.bbox = mergeBoxes([target.bbox, block.bbox]);
+  }
+  return merged.sort((first, second) => {
+    if (Math.abs(first.bbox[1] - second.bbox[1]) > 2) return first.bbox[1] - second.bbox[1];
+    return first.bbox[0] - second.bbox[0];
+  });
 }
 
 function mergeStandaloneBulletLines(blocks: PdfBlockData[]): PdfBlockData[] {
@@ -347,7 +429,9 @@ function groupPageItems(
     flushLines();
     if (block.kind === "table") {
       items.push({ kind: "table", bbox: block.bbox, block });
-    } else {
+    } else if (block.kind === "rule") {
+      items.push({ kind: "rule", bbox: block.bbox, block });
+    } else if (block.kind === "image") {
       const mapped = imageMap.get(block);
       if (mapped) items.push(mapped);
     }
@@ -444,6 +528,7 @@ function parseListMarker(paragraph: PageParagraph): {
   prefixLength: number;
 } | null {
   const raw = lineText(paragraph.lines[0]);
+  if (/ {3,}/.test(raw)) return null;
   const match = LIST_MARKER_PREFIX.exec(raw);
   if (!match) return null;
   const marker = match[2];
@@ -625,7 +710,12 @@ function tableBlockHtml(table: PdfTableData): string {
   return `<table style="width:100%;border-collapse:collapse;margin:6pt 0"><tbody>${rows}</tbody></table>`;
 }
 
-function imageBlockHtml(image: PdfImageData, url: string, page: PdfPageData): string {
+function imageBlockHtml(
+  image: PdfImageData,
+  url: string,
+  page: PdfPageData,
+  floatLeft = false,
+): string {
   const pxPerPt = 96 / 72;
   const widthPx = Math.max(1, Math.round((image.bbox[2] - image.bbox[0]) * pxPerPt));
   const heightPx = Math.max(1, Math.round((image.bbox[3] - image.bbox[1]) * pxPerPt));
@@ -642,11 +732,13 @@ function imageBlockHtml(image: PdfImageData, url: string, page: PdfPageData): st
     `width:${widthPx}px`,
     `height:${heightPx}px`,
     "border-radius:4px",
-    align === "center"
-      ? "margin:6px auto"
-      : align === "right"
-        ? "margin:6px 0 6px auto"
-        : "margin:6px auto 6px 0",
+    floatLeft
+      ? "float:left;margin:10px 26px 6px 0"
+      : align === "center"
+        ? "margin:6px auto"
+        : align === "right"
+          ? "margin:6px 0 6px auto"
+          : "margin:6px auto 6px 0",
   ];
   const attrs = [
     `src="${escapeAttr(url)}"`,
@@ -655,8 +747,42 @@ function imageBlockHtml(image: PdfImageData, url: string, page: PdfPageData): st
     `width="${widthPx}"`,
     `height="${heightPx}"`,
   ];
-  if (align !== "left") attrs.push(`data-align="${align}"`);
+  if (floatLeft) attrs.push(`data-wrap="square"`);
+  else if (align !== "left") attrs.push(`data-align="${align}"`);
   return `<img ${attrs.join(" ")}>`;
+}
+
+function ruleHtml(rule: PdfRuleData, gapAfter: number): string {
+  const thickness = Math.max(1, (rule.thickness ?? 1) * (96 / 72));
+  const color = normalizeColor(rule.color);
+  const double = (rule.thickness ?? 1) >= 4;
+  const line = `${rule.thickness && rule.thickness >= 1.5 ? 2 : 1}px solid ${color}`;
+  const inner = Math.max(0, Math.round(thickness - (double ? 4 : 0)));
+  const marginBottom = gapAfter > 1.5 ? clamp(roundTo(gapAfter * 0.8, 0.5), 0, 36) : 0;
+  const styles = [
+    `border-top:${line}`,
+    double ? `border-bottom:${line}` : "",
+    `height:${inner}px`,
+    "line-height:0",
+    "font-size:0",
+    marginBottom > 0 ? `margin:0 0 ${marginBottom}pt` : "margin:0",
+  ].filter(Boolean);
+  return `<p style="${styles.join(";")}"></p>`;
+}
+
+function imageRowHtml(
+  images: PdfImageData[],
+  urls: string[],
+): string | null {
+  if (images.length === 0 || images.length !== urls.length) return null;
+  const pxPerPt = 96 / 72;
+  const cells = images.map((image, index) => {
+    const width = Math.max(1, Math.round((image.bbox[2] - image.bbox[0]) * pxPerPt));
+    const height = Math.max(1, Math.round((image.bbox[3] - image.bbox[1]) * pxPerPt));
+    const cellWidth = Math.max(1, Math.round(100 / images.length));
+    return `<td style="border:none;padding:0;width:${cellWidth}%;text-align:center;vertical-align:bottom"><img src="${escapeAttr(urls[index]!)}" alt="Gambar impor" style="display:block;max-width:100%;width:${width}px;height:${height}px;border-radius:4px;margin:0 auto" width="${width}" height="${height}"></td>`;
+  });
+  return `<table style="width:100%;border-collapse:collapse;margin:6px 0"><tbody><tr>${cells.join("")}</tr></tbody></table>`;
 }
 
 function mostCommon<T>(entries: Array<{ value: T; weight: number }>, fallback: T): T {
@@ -698,6 +824,7 @@ function detectPageConfig(pages: PdfPageData[], lineHeight: number): PageConfig 
   const boxes: Array<[number, number, number, number]> = [];
   for (const page of pages) {
     for (const block of page.blocks) {
+      if (block.kind === "rule") continue;
       if (block.kind === "image") {
         const width = block.bbox[2] - block.bbox[0];
         const height = block.bbox[3] - block.bbox[1];
@@ -971,6 +1098,34 @@ function countWords(html: string): number {
     .filter(Boolean).length;
 }
 
+function promoteHeaderImages(page: PdfPageData): Set<PdfImageData> {
+  const floating = new Set<PdfImageData>();
+  for (const block of page.blocks) {
+    if (block.kind !== "image") continue;
+    const width = block.bbox[2] - block.bbox[0];
+    const height = block.bbox[3] - block.bbox[1];
+    if (block.bbox[1] > page.height * 0.35 || width > page.width * 0.4 || height > page.height * 0.35) {
+      continue;
+    }
+    const overlapping = page.blocks.filter((candidate) => {
+      if (candidate.kind !== "line") return false;
+      const lineHeight = Math.max(1, candidate.bbox[3] - candidate.bbox[1]);
+      const overlap =
+        Math.min(candidate.bbox[3], block.bbox[3]) - Math.max(candidate.bbox[1], block.bbox[1]);
+      return overlap >= lineHeight * 0.3 && candidate.bbox[0] > block.bbox[2] - 4;
+    });
+    if (overlapping.length === 0) continue;
+    const imageIndex = page.blocks.indexOf(block);
+    const firstLineIndex = page.blocks.indexOf(overlapping[0]);
+    if (firstLineIndex >= 0 && firstLineIndex < imageIndex) {
+      page.blocks.splice(imageIndex, 1);
+      page.blocks.splice(firstLineIndex, 0, block);
+    }
+    floating.add(block);
+  }
+  return floating;
+}
+
 export async function convertPdfToDocument(
   buffer: Buffer,
   options: PdfConvertOptions = {},
@@ -1007,7 +1162,11 @@ export async function convertPdfToDocument(
     throw new Error("PDF tidak memiliki halaman yang dapat dibaca.");
   }
   for (const page of pages) {
+    page.blocks = page.blocks.filter(
+      (block) => block.kind !== "line" || block.spans.length > 0,
+    );
     page.blocks = mergeStandaloneBulletLines(page.blocks);
+    page.blocks = mergeSameBaselineLines(page.blocks);
   }
 
   const weightFamilies: Array<{ value: string; weight: number }> = [];
@@ -1060,6 +1219,11 @@ export async function convertPdfToDocument(
     }
   }
 
+  const floatImages = new Set<PdfImageData>();
+  for (const page of pages) {
+    for (const block of promoteHeaderImages(page)) floatImages.add(block);
+  }
+
   const htmlPages: string[] = [];
   for (let pageIndex = 0; pageIndex < pages.length; pageIndex += 1) {
     const page = pages[pageIndex];
@@ -1081,9 +1245,44 @@ export async function convertPdfToDocument(
         itemIndex += 1;
         continue;
       }
+      if (item.kind === "rule") {
+        pieces.push(ruleHtml(item.block, gapAfter));
+        itemIndex += 1;
+        continue;
+      }
       if (item.kind === "image") {
-        const resolved = imageUrls.get(item.block);
-        if (resolved) pieces.push(imageBlockHtml(item.block, resolved, page));
+        const rowImages: PageImage[] = [item];
+        const rowUrls: string[] = [];
+        const resolvedFirst = imageUrls.get(item.block);
+        if (resolvedFirst) rowUrls.push(resolvedFirst);
+        let scan = itemIndex + 1;
+        while (scan < items.length) {
+          const candidate = items[scan];
+          if (candidate.kind !== "image") break;
+          const anchor = rowImages[0]!;
+          const anchorHeight = Math.max(1, anchor.bbox[3] - anchor.bbox[1]);
+          const candidateHeight = Math.max(1, candidate.bbox[3] - candidate.bbox[1]);
+          const overlap =
+            Math.min(anchor.bbox[3], candidate.bbox[3]) -
+            Math.max(anchor.bbox[1], candidate.bbox[1]);
+          if (overlap < Math.min(anchorHeight, candidateHeight) * 0.45) break;
+          const resolvedCandidate = imageUrls.get(candidate.block);
+          if (!resolvedCandidate) break;
+          rowImages.push(candidate);
+          rowUrls.push(resolvedCandidate);
+          scan += 1;
+        }
+        if (rowImages.length > 1) {
+          const rowHtml = imageRowHtml(
+            rowImages.map((entry) => entry.block),
+            rowUrls,
+          );
+          if (rowHtml) pieces.push(rowHtml);
+          itemIndex = scan;
+          continue;
+        }
+        const resolved = rowUrls[0];
+        if (resolved) pieces.push(imageBlockHtml(item.block, resolved, page, floatImages.has(item.block)));
         itemIndex += 1;
         continue;
       }

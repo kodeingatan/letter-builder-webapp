@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
-import { getTemplate } from "@/features/templates/server";
+import { getDocument } from "@/features/documents/server";
 import { getAllComponents } from "@/features/components/server";
-import { templateContentHtml } from "@/features/templates/content-html";
+import { documentContentHtml } from "@/features/documents/content-html";
 import { PrintToolbar } from "@/features/surat/print-toolbar";
 import { PaginatedDocument } from "@/components/document/paginated-document";
 import { PAPER_MM } from "@/lib/documents/types";
@@ -17,14 +17,14 @@ export async function generateMetadata({
   params: Promise<{ id: string }>;
 }): Promise<Metadata> {
   const { id } = await params;
-  const template = getTemplate(id);
+  const document = getDocument(id);
   return {
-    title: template ? `${template.name} — Cetak` : "Cetak template",
+    title: document ? `${document.name} — Cetak` : "Cetak Documents",
     robots: { index: false, follow: false },
   };
 }
 
-export default async function PrintTemplatePage({
+export default async function PrintDocumentPage({
   params,
   searchParams,
 }: {
@@ -35,42 +35,42 @@ export default async function PrintTemplatePage({
   if (!user) redirect("/login");
 
   const { id } = await params;
-  const template = getTemplate(id);
-  if (!template) notFound();
+  const document = getDocument(id);
+  if (!document) notFound();
 
   const components = getAllComponents().map((component) => ({
     id: component.id,
     name: component.name,
     blocks: component.content.blocks,
   }));
-  const html = templateContentHtml(template.content, components);
+  const html = documentContentHtml(document.content, components);
   const blocks: ResolvedBlock[] = html.trim() ? [{ type: "richtext", html }] : [];
-  const base = PAPER_MM[template.page.paper];
-  const width = template.page.orientation === "landscape" ? base.height : base.width;
-  const height = template.page.orientation === "landscape" ? base.width : base.height;
+  const base = PAPER_MM[document.page.paper];
+  const width = document.page.orientation === "landscape" ? base.height : base.width;
+  const height = document.page.orientation === "landscape" ? base.width : base.height;
   const { print } = await searchParams;
 
   return (
     <div className="min-h-screen">
       <style>{`@page { size: ${width}mm ${height}mm; margin: 0; }`}</style>
       <PrintToolbar
-        title={template.name}
-        subtitle={template.description || "Dokumen"}
-        backHref={`/app/documents/${template.id}`}
+        title={document.name}
+        subtitle={document.description || "Dokumen"}
+        backHref={`/app/documents/${document.id}`}
         autoPrint={print === "1"}
       />
       <div className="mx-auto flex w-full max-w-[900px] flex-col items-center gap-6 px-2 py-6 print:gap-0 print:p-0">
         <PaginatedDocument
           blocks={blocks}
-          page={template.page}
-          headerFooter={template.page.headerFooter}
+          page={document.page}
+          headerFooter={document.page.headerFooter}
           headerFooterRenderInfo={{
             totalPages: 1,
             info: {
               author: "Administrator",
-              fileName: `${template.name || "Documents"}.docx`,
-              filePath: `/app/documents/${template.id}`,
-              title: template.name || "Documents",
+              fileName: `${document.name || "Documents"}.docx`,
+              filePath: `/app/documents/${document.id}`,
+              title: document.name || "Documents",
             },
             styleRef: "Judul bab",
           }}

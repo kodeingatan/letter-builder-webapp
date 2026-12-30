@@ -316,7 +316,7 @@ export const LoopBlock = TiptapNode.create<LoopBlockOptions>({
           .forEach((element) => element.setAttribute("contenteditable", "false"));
       };
 
-      /** Writes edited preview text back into the matching template text node. */
+      /** Writes edited preview text back into the matching pattern text node. */
       const handlePreviewInput = (event: Event) => {
         if (!editor.isEditable) return;
         const target = event.target as HTMLElement | null;

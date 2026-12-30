@@ -55,7 +55,7 @@ export function NewTableButton() {
         open={open}
         onClose={() => setOpen(false)}
         title="Tabel data baru"
-        description="Global Table menjadi sumber variabel untuk semua komponen dan template."
+        description="Global Table menjadi sumber variabel untuk semua komponen dan Documents."
         size="sm"
         footer={
           <>
