@@ -41,6 +41,7 @@ import {
   ArrowUpToLine,
   Bold,
   Boxes,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -263,7 +264,25 @@ type ToolbarTab =
   | "layout"
   | "headerFooter"
   | "render";
-type ToolbarMenu = "table" | "image" | "component" | "data" | "loop" | "headerFooter" | "border";
+type ToolbarMenu =
+  | "table"
+  | "image"
+  | "component"
+  | "data"
+  | "loop"
+  | "headerFooter"
+  | "border"
+  | "lineSpacing";
+
+const LINE_SPACING_OPTIONS = [
+  { label: "1,0", value: "1" },
+  { label: "1,15", value: "1.15" },
+  { label: "1,5", value: "1.5" },
+  { label: "2,0", value: "2" },
+  { label: "2,5", value: "2.5" },
+  { label: "3,0", value: "3" },
+] as const;
+const DEFAULT_PARAGRAPH_SPACING_PT = 12;
 
 const TABLE_BORDER_OPTIONS: Array<{
   action: TableBorderAction;
@@ -415,6 +434,102 @@ function ToolButton({
 
 function ToolbarDivider() {
   return <span className="mx-0.5 h-5 w-px shrink-0 bg-line" aria-hidden="true" />;
+}
+
+function LineSpacingIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      className={className}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.4}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M6.5 3h7.5M6.5 8h7.5M6.5 13h7.5" />
+      <path d="M3.5 1.5v4M3.5 1.5 2.3 2.7M3.5 1.5l1.2 1.2" />
+      <path d="M3.5 14.5v-4M3.5 14.5l-1.2-1.2M3.5 14.5l1.2-1.2" />
+    </svg>
+  );
+}
+
+function parseStyleDeclarations(value: unknown): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (typeof value !== "string") return result;
+  for (const part of value.split(";")) {
+    const separator = part.indexOf(":");
+    if (separator < 0) continue;
+    const property = part.slice(0, separator).trim().toLowerCase();
+    const declaration = part.slice(separator + 1).trim();
+    if (property && declaration) result[property] = declaration;
+  }
+  return result;
+}
+
+function serializeStyleDeclarations(style: Record<string, string>): string | null {
+  const declarations = Object.entries(style)
+    .filter(([, value]) => value.trim().length > 0)
+    .map(([property, value]) => `${property}: ${value.trim()}`);
+  return declarations.length > 0 ? declarations.join("; ") : null;
+}
+
+function expandMarginShorthand(style: Record<string, string>): void {
+  const shorthand = style.margin;
+  if (!shorthand) return;
+  const parts = shorthand.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) {
+    delete style.margin;
+    return;
+  }
+  const [first, second = first, third = first, fourth = second] = parts;
+  const top = first!;
+  const right = parts.length === 1 ? first! : second;
+  const bottom = parts.length <= 2 ? first! : third;
+  const left = parts.length === 4 ? fourth : right;
+  if (!("margin-top" in style)) style["margin-top"] = top;
+  if (!("margin-right" in style)) style["margin-right"] = right;
+  if (!("margin-bottom" in style)) style["margin-bottom"] = bottom;
+  if (!("margin-left" in style)) style["margin-left"] = left;
+  delete style.margin;
+}
+
+function readBlockSpacing(styleValue: unknown): {
+  lineHeight: string;
+  marginTop: string;
+  marginBottom: string;
+} {
+  const style = parseStyleDeclarations(styleValue);
+  expandMarginShorthand(style);
+  return {
+    lineHeight: style["line-height"]?.trim() ?? "",
+    marginTop: style["margin-top"]?.trim() ?? "",
+    marginBottom: style["margin-bottom"]?.trim() ?? "",
+  };
+}
+
+function lineHeightNumber(value: string): number | null {
+  const raw = value.trim().toLowerCase();
+  if (!raw) return null;
+  if (raw.endsWith("%")) {
+    const parsed = Number.parseFloat(raw);
+    return Number.isFinite(parsed) ? parsed / 100 : null;
+  }
+  if (/^\d*\.?\d+$/.test(raw)) return Number(raw);
+  return null;
+}
+
+function cssLengthToPtInput(value: string): string {
+  const match = value.trim().match(/^(-?\d+(?:\.\d+)?)\s*(pt|px|cm|mm|in)?$/i);
+  if (!match) return "";
+  const numeric = Number(match[1]);
+  if (!Number.isFinite(numeric)) return "";
+  const unit = (match[2] ?? "pt").toLowerCase();
+  const factor =
+    unit === "px" ? 0.75 : unit === "cm" ? 28.3465 : unit === "mm" ? 2.83465 : unit === "in" ? 72 : 1;
+  const pt = numeric * factor;
+  return String(Math.round(pt * 100) / 100);
 }
 
 function normalizeFontSize(value: unknown): string {
@@ -625,6 +740,12 @@ export function RichTextEditor({
   const [zoom, setZoom] = useState(100);
   const [customFontSize, setCustomFontSize] = useState("");
   const [fontSizeMenuOpen, setFontSizeMenuOpen] = useState(false);
+  const [lineSpacingOptionsOpen, setLineSpacingOptionsOpen] = useState(false);
+  const [lineSpacingDraft, setLineSpacingDraft] = useState({
+    lineHeight: "1.5",
+    before: "",
+    after: "",
+  });
   const [linkInputOpen, setLinkInputOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState("");
   const [layoutSettingsOpen, setLayoutSettingsOpen] = useState(false);
@@ -683,6 +804,7 @@ export function RichTextEditor({
   const layoutSettingsRef = useRef<HTMLDivElement>(null);
   const tableAnchorRef = useRef<HTMLDivElement>(null);
   const borderAnchorRef = useRef<HTMLDivElement>(null);
+  const lineSpacingAnchorRef = useRef<HTMLDivElement>(null);
   const imageAnchorRef = useRef<HTMLDivElement>(null);
   const componentAnchorRef = useRef<HTMLDivElement>(null);
   const dataAnchorRef = useRef<HTMLDivElement>(null);
@@ -1235,6 +1357,16 @@ export function RichTextEditor({
       );
       const inImage = current.isActive("image");
       const imageAttrs = inImage ? current.getAttributes("image") : {};
+      const blockSpacing = (() => {
+        const $from = current.state.selection.$from;
+        for (let depth = $from.depth; depth > 0; depth -= 1) {
+          const node = $from.node(depth);
+          if (node.type.name === "paragraph" || node.type.name === "heading") {
+            return readBlockSpacing(node.attrs.style);
+          }
+        }
+        return { lineHeight: "", marginTop: "", marginBottom: "" };
+      })();
       return {
         bold: current.isActive("bold"),
         italic: current.isActive("italic"),
@@ -1285,6 +1417,9 @@ export function RichTextEditor({
         color: normalizeHexColor(rawColor),
         fontFamily: normalizeFontFamily(current.getAttributes("textStyle").fontFamily),
         fontSize: normalizeFontSize(current.getAttributes("textStyle").fontSize),
+        lineHeight: blockSpacing.lineHeight,
+        marginTop: blockSpacing.marginTop,
+        marginBottom: blockSpacing.marginBottom,
         canUndo: current.can().undo(),
         canRedo: current.can().redo(),
         selectionFrom: current.state.selection.from,
@@ -1297,6 +1432,7 @@ export function RichTextEditor({
   const nextBlockFormat =
     BLOCK_FORMATS[(BLOCK_FORMATS.indexOf(blockFormat) + 1) % BLOCK_FORMATS.length];
   const BlockFormatIcon = BLOCK_FORMAT_ICONS[blockFormat];
+  const currentLineHeight = lineHeightNumber(state?.lineHeight ?? "");
 
   useEffect(() => {
     setCustomFontSize(fontSizeToPtInput(state?.fontSize ?? ""));
@@ -2346,7 +2482,9 @@ export function RichTextEditor({
               ? componentAnchorRef.current
               : menu === "loop"
                 ? loopAnchorRef.current
-                : dataAnchorRef.current;
+                : menu === "lineSpacing"
+                  ? lineSpacingAnchorRef.current
+                  : dataAnchorRef.current;
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
     const viewportWidth = window.innerWidth;
@@ -2363,7 +2501,9 @@ export function RichTextEditor({
               ? 300
               : menu === "loop"
                 ? 430
-                : 430;
+                : menu === "lineSpacing"
+                  ? 360
+                  : 430;
     const below = rect.bottom + 4;
     const top =
       below + estimatedHeight > viewportHeight - 8 &&
@@ -2396,6 +2536,127 @@ export function RichTextEditor({
       return;
     }
     openMenuAt("image");
+  };
+
+  const toggleLineSpacingMenu = () => {
+    if (openMenu === "lineSpacing") {
+      setOpenMenu(null);
+      return;
+    }
+    openMenuAt("lineSpacing");
+  };
+
+  const applyParagraphStyle = (mutate: (style: Record<string, string>) => void) => {
+    const targetEditor = activeEditor;
+    if (!targetEditor || readOnly) return;
+    const { state } = targetEditor;
+    const { selection, doc } = state;
+    const positions: number[] = [];
+    if (selection.empty) {
+      const $from = selection.$from;
+      for (let depth = $from.depth; depth > 0; depth -= 1) {
+        const node = $from.node(depth);
+        if (node.type.name === "paragraph" || node.type.name === "heading") {
+          positions.push($from.before(depth));
+          break;
+        }
+      }
+    } else {
+      doc.nodesBetween(selection.from, selection.to, (node, pos) => {
+        if (node.type.name === "paragraph" || node.type.name === "heading") {
+          positions.push(pos);
+          return false;
+        }
+        return true;
+      });
+    }
+    if (positions.length === 0) return;
+    const tr = state.tr;
+    let changed = false;
+    for (const pos of positions) {
+      const node = doc.nodeAt(pos);
+      if (!node) continue;
+      const style = parseStyleDeclarations(node.attrs.style);
+      mutate(style);
+      const nextStyle = serializeStyleDeclarations(style);
+      if (nextStyle !== (node.attrs.style ?? null)) {
+        tr.setNodeMarkup(pos, undefined, { ...node.attrs, style: nextStyle });
+        changed = true;
+      }
+    }
+    if (changed) targetEditor.view.dispatch(tr);
+  };
+
+  const applyLineSpacing = (value: string) => {
+    applyParagraphStyle((style) => {
+      style["line-height"] = value;
+    });
+    setOpenMenu(null);
+  };
+
+  const addSpaceBeforeParagraph = () => {
+    applyParagraphStyle((style) => {
+      expandMarginShorthand(style);
+      style["margin-top"] = `${DEFAULT_PARAGRAPH_SPACING_PT}pt`;
+    });
+    setOpenMenu(null);
+  };
+
+  const addSpaceAfterParagraph = () => {
+    applyParagraphStyle((style) => {
+      expandMarginShorthand(style);
+      style["margin-bottom"] = `${DEFAULT_PARAGRAPH_SPACING_PT}pt`;
+    });
+    setOpenMenu(null);
+  };
+
+  const removeSpaceBeforeParagraph = () => {
+    applyParagraphStyle((style) => {
+      expandMarginShorthand(style);
+      delete style["margin-top"];
+    });
+    setOpenMenu(null);
+  };
+
+  const removeSpaceAfterParagraph = () => {
+    applyParagraphStyle((style) => {
+      expandMarginShorthand(style);
+      delete style["margin-bottom"];
+    });
+    setOpenMenu(null);
+  };
+
+  const openLineSpacingOptions = () => {
+    setOpenMenu(null);
+    setLineSpacingDraft({
+      lineHeight: lineHeightNumber(state?.lineHeight ?? "") !== null
+        ? String(lineHeightNumber(state?.lineHeight ?? ""))
+        : String(pageConfig.lineHeight || 1.5),
+      before: cssLengthToPtInput(state?.marginTop ?? ""),
+      after: cssLengthToPtInput(state?.marginBottom ?? ""),
+    });
+    setLineSpacingOptionsOpen(true);
+  };
+
+  const applyLineSpacingOptions = () => {
+    const lineHeight = Number.parseFloat(lineSpacingDraft.lineHeight);
+    const before = Number.parseFloat(lineSpacingDraft.before);
+    const after = Number.parseFloat(lineSpacingDraft.after);
+    applyParagraphStyle((style) => {
+      if (Number.isFinite(lineHeight) && lineHeight > 0) {
+        style["line-height"] = String(Math.min(3, Math.max(1, lineHeight)));
+      }
+      expandMarginShorthand(style);
+      if (Number.isFinite(before)) {
+        if (before > 0) style["margin-top"] = `${before}pt`;
+        else delete style["margin-top"];
+      }
+      if (Number.isFinite(after)) {
+        if (after > 0) style["margin-bottom"] = `${after}pt`;
+        else delete style["margin-bottom"];
+      }
+    });
+    setLineSpacingOptionsOpen(false);
   };
 
   const popoverStyle = menuPos
@@ -3025,6 +3286,102 @@ export function RichTextEditor({
               >
                 <AlignJustify className="h-3.5 w-3.5" />
               </ToolButton>
+
+              <div ref={lineSpacingAnchorRef} className="relative">
+                <ToolButton
+                  title="Spasi baris dan spasi paragraf"
+                  active={openMenu === "lineSpacing" || currentLineHeight !== null}
+                  disabled={!activeEditor}
+                  onClick={toggleLineSpacingMenu}
+                >
+                  <LineSpacingIcon className="h-3.5 w-3.5" />
+                </ToolButton>
+                {openMenu === "lineSpacing" && typeof document !== "undefined"
+                  ? createPortal(
+                      <div
+                        ref={popoverRef}
+                        style={popoverStyle}
+                        onMouseDown={(event) => event.preventDefault()}
+                        className="animate-fade fixed w-[16rem] rounded-[6px] border border-line bg-canvas p-2 shadow-float"
+                      >
+                        <div className="flex flex-col gap-0.5">
+                          {LINE_SPACING_OPTIONS.map((option) => {
+                            const active =
+                              currentLineHeight !== null &&
+                              Math.abs(currentLineHeight - Number(option.value)) < 0.005;
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={active}
+                                onMouseDown={(event) => event.preventDefault()}
+                                onClick={() => applyLineSpacing(option.value)}
+                                className={cn(
+                                  "flex w-full items-center justify-between rounded-[4px] px-2 py-1.5 text-left text-[11px] transition-colors hover:bg-warm",
+                                  active ? "bg-warm font-medium text-ink" : "text-ink",
+                                )}
+                              >
+                                <span>{option.label}</span>
+                                {active ? <Check className="h-3.5 w-3.5 text-brand" /> : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="my-1.5 h-px bg-line" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={openLineSpacingOptions}
+                          className="flex w-full items-center rounded-[4px] px-2 py-1.5 text-left text-[11px] text-ink transition-colors hover:bg-warm"
+                        >
+                          Line Spacing Options...
+                        </button>
+                        <div className="my-1.5 h-px bg-line" />
+                        <div className="flex flex-col gap-0.5">
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={addSpaceBeforeParagraph}
+                            className="flex w-full items-center rounded-[4px] px-2 py-1.5 text-left text-[11px] text-ink transition-colors hover:bg-warm"
+                          >
+                            Add Space Before Paragraph
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={addSpaceAfterParagraph}
+                            className="flex w-full items-center rounded-[4px] px-2 py-1.5 text-left text-[11px] text-ink transition-colors hover:bg-warm"
+                          >
+                            Add Space After Paragraph
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={removeSpaceBeforeParagraph}
+                            className="flex w-full items-center rounded-[4px] px-2 py-1.5 text-left text-[11px] text-ink transition-colors hover:bg-warm"
+                          >
+                            Remove Space Before Paragraph
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={removeSpaceAfterParagraph}
+                            className="flex w-full items-center rounded-[4px] px-2 py-1.5 text-left text-[11px] text-ink transition-colors hover:bg-warm"
+                          >
+                            Remove Space After Paragraph
+                          </button>
+                        </div>
+                      </div>,
+                      document.body,
+                    )
+                  : null}
+              </div>
 
               <ToolbarDivider />
 
@@ -4459,6 +4816,81 @@ export function RichTextEditor({
           onClose={() => setQuickLoopMenu(null)}
         />
       ) : null}
+
+      <Dialog
+        open={lineSpacingOptionsOpen}
+        onClose={() => setLineSpacingOptionsOpen(false)}
+        title="Line Spacing Options"
+        description="Atur spasi baris serta jarak sebelum dan sesudah paragraf yang dipilih."
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setLineSpacingOptionsOpen(false)}
+              className="h-8 rounded-[5px] border border-line bg-canvas px-3 text-[12px] text-muted transition-colors hover:bg-warm hover:text-ink"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              onClick={applyLineSpacingOptions}
+              className="h-8 rounded-[5px] bg-brand px-3 text-[12px] font-medium text-white transition-colors hover:bg-brand-strong"
+            >
+              Terapkan
+            </button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-3 gap-3">
+          <label className="flex flex-col gap-1 text-[11px] text-muted">
+            Line spacing
+            <input
+              type="number"
+              min={1}
+              max={3}
+              step={0.05}
+              value={lineSpacingDraft.lineHeight}
+              onChange={(event) =>
+                setLineSpacingDraft((draft) => ({ ...draft, lineHeight: event.target.value }))
+              }
+              className="h-8 w-full rounded-[4px] border border-line bg-canvas px-2 text-[12px] text-ink outline-none focus:border-brand"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] text-muted">
+            Before (pt)
+            <input
+              type="number"
+              min={0}
+              step={1}
+              placeholder="0"
+              value={lineSpacingDraft.before}
+              onChange={(event) =>
+                setLineSpacingDraft((draft) => ({ ...draft, before: event.target.value }))
+              }
+              className="h-8 w-full rounded-[4px] border border-line bg-canvas px-2 text-[12px] text-ink outline-none focus:border-brand"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] text-muted">
+            After (pt)
+            <input
+              type="number"
+              min={0}
+              step={1}
+              placeholder="0"
+              value={lineSpacingDraft.after}
+              onChange={(event) =>
+                setLineSpacingDraft((draft) => ({ ...draft, after: event.target.value }))
+              }
+              className="h-8 w-full rounded-[4px] border border-line bg-canvas px-2 text-[12px] text-ink outline-none focus:border-brand"
+            />
+          </label>
+        </div>
+        <p className="mt-3 text-[11px] leading-relaxed text-faint">
+          Line spacing berupa kelipatan (1,0 sampai 3,0). Jarak Before/After dalam satuan poin (pt),
+          isi 0 untuk menghapus jarak.
+        </p>
+      </Dialog>
 
       <Dialog
         open={loopPreviewHtml !== null}

@@ -323,6 +323,73 @@ function cellBordersFor(node: HtmlNode): ITableCellBorders | undefined {
   return cellBordersFromStyle(parseStyle(node.attrs.style));
 }
 
+function lengthToTwips(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const match = /^(-?[\d.]+)\s*(pt|px|mm|cm|in)?$/i.exec(value.trim());
+  if (!match) return undefined;
+  const numeric = Number(match[1]);
+  if (!Number.isFinite(numeric)) return undefined;
+  const unit = match[2]?.toLowerCase();
+  const pt =
+    unit === "px"
+      ? numeric * 0.75
+      : unit === "mm"
+        ? (numeric * 72) / 25.4
+        : unit === "cm"
+          ? (numeric * 72) / 2.54
+          : unit === "in"
+            ? numeric * 72
+            : numeric;
+  return Math.round(pt * 20);
+}
+
+function marginSideFromStyle(
+  style: Record<string, string>,
+  side: "top" | "bottom",
+): string | undefined {
+  const direct = style[`margin-${side}`];
+  if (direct) return direct;
+  const shorthand = style.margin;
+  if (!shorthand) return undefined;
+  const parts = shorthand.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return undefined;
+  if (side === "top") return parts[0];
+  if (parts.length === 1) return parts[0];
+  if (parts.length === 2) return parts[0];
+  if (parts.length === 3) return parts[2];
+  return parts[2];
+}
+
+function lineHeightToTwips(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const raw = value.trim().toLowerCase();
+  if (raw.endsWith("%")) {
+    const numeric = Number.parseFloat(raw);
+    return Number.isFinite(numeric) && numeric > 0 ? Math.round((numeric / 100) * 240) : undefined;
+  }
+  if (/^\d*\.?\d+$/.test(raw)) {
+    const numeric = Number(raw);
+    return Number.isFinite(numeric) && numeric > 0 ? Math.round(numeric * 240) : undefined;
+  }
+  return undefined;
+}
+
+function paragraphTypography(node: HtmlNode): {
+  line?: number;
+  spacingBefore?: number;
+  spacingAfter?: number;
+} {
+  const style = parseStyle(node.attrs.style);
+  const result: { line?: number; spacingBefore?: number; spacingAfter?: number } = {};
+  const line = lineHeightToTwips(style["line-height"]);
+  if (line !== undefined) result.line = line;
+  const before = lengthToTwips(marginSideFromStyle(style, "top"));
+  if (before !== undefined) result.spacingBefore = before;
+  const after = lengthToTwips(marginSideFromStyle(style, "bottom"));
+  if (after !== undefined) result.spacingAfter = after;
+  return result;
+}
+
 function fontSizePt(value: string | undefined): number | undefined {
   if (!value) return undefined;
   const match = /^([\d.]+)\s*(pt|px|mm|cm)?$/i.exec(value.trim());
@@ -514,6 +581,7 @@ function baseParagraph(
     hanging?: number;
     spacingBefore?: number;
     spacingAfter?: number;
+    line?: number;
   } = {},
 ): Paragraph {
   return new Paragraph({
@@ -528,7 +596,7 @@ function baseParagraph(
     spacing: {
       before: options.spacingBefore,
       after: options.spacingAfter ?? 80,
-      line: Math.round(page.lineHeight * 240),
+      line: options.line ?? Math.round(page.lineHeight * 240),
       lineRule: "auto",
     },
   });
@@ -583,6 +651,9 @@ function convertList(
           }),
         );
       }
+      const styledChild = chunk.find(
+        (child) => child.tag === "p" || Boolean(child.tag && HEADING_LEVELS[child.tag]),
+      );
       for (const child of chunk) {
         if (isBlockTag(child.tag)) {
           const inner = inlineRuns(child.children, page, options);
@@ -594,9 +665,10 @@ function convertList(
       output.push(
         baseParagraph(page, {
           children: runs,
-          alignment: alignmentOf(item),
+          alignment: alignmentOf(styledChild ?? item),
           indentLeft: indentLeft + (ordered ? 360 : 300),
           hanging: ordered ? 360 : 300,
+          ...paragraphTypography(styledChild ?? item),
         }),
       );
     });
@@ -712,6 +784,7 @@ function convertBlocks(
           indentLeft,
           spacingBefore: heading ? 160 : undefined,
           spacingAfter: heading ? 80 : 80,
+          ...paragraphTypography(node),
         }),
       );
       continue;
@@ -749,7 +822,14 @@ function convertBlocks(
     }
     if (node.tag === "li") {
       const runs = inlineRuns(node.children, page, options);
-      output.push(baseParagraph(page, { children: runs, alignment: alignmentOf(node), indentLeft }));
+      output.push(
+        baseParagraph(page, {
+          children: runs,
+          alignment: alignmentOf(node),
+          indentLeft,
+          ...paragraphTypography(node),
+        }),
+      );
       continue;
     }
     // Generic containers (div, section, article, ...): recurse when they
