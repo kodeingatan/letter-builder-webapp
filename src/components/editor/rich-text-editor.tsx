@@ -18,7 +18,17 @@ import { Highlight } from "@tiptap/extension-highlight";
 import { FontFamily, FontSize, TextStyle } from "@tiptap/extension-text-style";
 import { Color } from "@tiptap/extension-color";
 import { Table, TableRow } from "@tiptap/extension-table";
-import { Image as TiptapImage } from "@tiptap/extension-image";
+import {
+  ImportedStyleAttributes,
+  Subscript,
+  Superscript,
+} from "./imported-formatting";
+import {
+  normalizeImageAttrs,
+  readDefaultImageLayout,
+  ResizableImage,
+} from "./image-formatting";
+import { ImageToolbarPanel } from "./image-toolbar";
 import { mergeAttributes, Node as TiptapNode, type Editor } from "@tiptap/core";
 import {
   AlignCenter,
@@ -31,7 +41,6 @@ import {
   ArrowUpToLine,
   Bold,
   Boxes,
-  CaseSensitive,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -42,8 +51,6 @@ import {
   Eye,
   FilePlus,
   FilePlus2,
-  FlipHorizontal2,
-  FlipVertical2,
   GitBranch,
   Heading1,
   Heading2,
@@ -64,7 +71,6 @@ import {
   Quote,
   Redo2,
   Repeat,
-  Replace,
   RotateCcw,
   RotateCw,
   Rows3,
@@ -372,7 +378,7 @@ const PAPER_CONTENT_CLASS = `${CONTENT_TYPOGRAPHY} mx-auto h-auto w-full max-w-[
 const PAGE_EDITOR_CLASS = `${CONTENT_TYPOGRAPHY} rte-paginated-content outline-none`;
 
 const PAGE_GAP_PX = 36;
-const HF_CONTENT_GAP_PX = 10;
+const HF_CONTENT_GAP_PX = 2;
 
 function ToolButton({
   active,
@@ -435,147 +441,6 @@ function normalizeHexColor(value: unknown): string {
   const color = String(value ?? "");
   return /^#[0-9a-f]{6}$/i.test(color) ? color : "#000000";
 }
-
-const IMAGE_BORDERS: Record<string, string> = {
-  thin: "1px solid #c9c4bc",
-  medium: "2px solid #8a837a",
-  thick: "4px solid #2f2a24",
-};
-
-function parsePixelNumber(value: string | null): number | null {
-  if (!value) return null;
-  const match = /^(\d+(?:\.\d+)?)(px)?$/i.exec(value.trim());
-  if (!match) return null;
-  const num = Number(match[1]);
-  return Number.isFinite(num) && num > 0 ? Math.round(num) : null;
-}
-
-function normalizeRotation(value: unknown): number {
-  const num = Number(value) || 0;
-  return ((num % 360) + 360) % 360;
-}
-
-/**
- * Image node with formatting attributes used by the contextual "Gambar" tab:
- * size, alignment, rotation, flip, border, rounded corners, shadow and opacity.
- * All formatting is stored as inline styles so it also shows in the preview.
- */
-const ResizableImage = TiptapImage.extend({
-  addAttributes() {
-    return {
-      ...this.parent?.(),
-      width: {
-        default: null,
-        parseHTML: (element) =>
-          parsePixelNumber(element.style.width || element.getAttribute("width")),
-        renderHTML: () => ({}),
-      },
-      height: {
-        default: null,
-        parseHTML: (element) =>
-          parsePixelNumber(element.style.height || element.getAttribute("height")),
-        renderHTML: () => ({}),
-      },
-      align: {
-        default: "left",
-        parseHTML: (element) => {
-          const value = element.getAttribute("data-align");
-          return value === "center" || value === "right" ? value : "left";
-        },
-        renderHTML: () => ({}),
-      },
-      rotate: {
-        default: 0,
-        parseHTML: (element) => normalizeRotation(element.getAttribute("data-rotate")),
-        renderHTML: () => ({}),
-      },
-      flipH: {
-        default: false,
-        parseHTML: (element) => element.getAttribute("data-flip-h") === "true",
-        renderHTML: () => ({}),
-      },
-      flipV: {
-        default: false,
-        parseHTML: (element) => element.getAttribute("data-flip-v") === "true",
-        renderHTML: () => ({}),
-      },
-      border: {
-        default: "none",
-        parseHTML: (element) => {
-          const value = element.getAttribute("data-border");
-          return value && value in IMAGE_BORDERS ? value : "none";
-        },
-        renderHTML: () => ({}),
-      },
-      rounded: {
-        default: false,
-        parseHTML: (element) => element.getAttribute("data-rounded") === "true",
-        renderHTML: () => ({}),
-      },
-      shadow: {
-        default: false,
-        parseHTML: (element) => element.getAttribute("data-shadow") === "true",
-        renderHTML: () => ({}),
-      },
-      opacity: {
-        default: 100,
-        parseHTML: (element) => {
-          const value = Number(element.getAttribute("data-opacity"));
-          return Number.isFinite(value) && value >= 10 && value <= 100 ? value : 100;
-        },
-        renderHTML: () => ({}),
-      },
-    };
-  },
-  renderHTML({ node, HTMLAttributes }) {
-    const attrs = node.attrs as Record<string, unknown>;
-    const width = typeof attrs.width === "number" ? attrs.width : null;
-    const height = typeof attrs.height === "number" ? attrs.height : null;
-    const align = attrs.align === "center" || attrs.align === "right" ? attrs.align : "left";
-    const rotate = normalizeRotation(attrs.rotate);
-    const flipH = Boolean(attrs.flipH);
-    const flipV = Boolean(attrs.flipV);
-    const border = typeof attrs.border === "string" ? IMAGE_BORDERS[attrs.border] : undefined;
-    const borderKey = border ? attrs.border : "none";
-    const rounded = Boolean(attrs.rounded);
-    const shadow = Boolean(attrs.shadow);
-    const rawOpacity = Number(attrs.opacity);
-    const opacity = Number.isFinite(rawOpacity) && rawOpacity >= 10 && rawOpacity <= 100 ? rawOpacity : 100;
-
-    const styles: string[] = [
-      "display:block",
-      "max-width:100%",
-      `margin:${align === "center" ? "6px auto" : align === "right" ? "6px 0 6px auto" : "6px auto 6px 0"}`,
-      `border-radius:${rounded ? "16px" : "4px"}`,
-    ];
-    if (width) styles.push(`width:${width}px`);
-    if (height) styles.push(`height:${height}px`);
-    if (border) styles.push(`border:${border}`);
-    if (shadow) styles.push("box-shadow:0 4px 12px rgba(0,0,0,0.22)");
-    if (rotate !== 0 || flipH || flipV) {
-      const scaleX = flipH ? -1 : 1;
-      const scaleY = flipV ? -1 : 1;
-      styles.push(`transform:rotate(${rotate}deg) scale(${scaleX}, ${scaleY})`);
-    }
-    if (opacity !== 100) styles.push(`opacity:${opacity / 100}`);
-
-    // Only write non-default data attributes so the saved HTML stays lean.
-    return [
-      "img",
-      mergeAttributes(HTMLAttributes, {
-        style: styles.join("; "),
-        "data-align": align !== "left" ? align : null,
-        "data-border": border ? borderKey : null,
-        "data-rotate": rotate !== 0 ? String(rotate) : null,
-        "data-flip-h": flipH ? "true" : null,
-        "data-flip-v": flipV ? "true" : null,
-        "data-rounded": rounded ? "true" : null,
-        "data-shadow": shadow ? "true" : null,
-        "data-opacity": opacity !== 100 ? String(opacity) : null,
-      }),
-    ];
-  },
-});
 
 /**
  * Block placeholder for an inserted component. It is saved as a `componentRef`
@@ -738,8 +603,6 @@ export function RichTextEditor({
   const [tableHeaderRow, setTableHeaderRow] = useState(true);
   const [gridHover, setGridHover] = useState<{ rows: number; cols: number } | null>(null);
   const [imageUrl, setImageUrl] = useState("");
-  const [imgWidthDraft, setImgWidthDraft] = useState("");
-  const [imgHeightDraft, setImgHeightDraft] = useState("");
   const [columnWidthDraft, setColumnWidthDraft] = useState("");
   const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [enableEditTarget, setEnableEditTarget] = useState<EnableEditPayload | null>(null);
@@ -1118,11 +981,14 @@ export function RichTextEditor({
       Color,
       Highlight.configure({ multicolor: true }),
       TextAlign.configure({ types: ["heading", "paragraph"] }),
+      ImportedStyleAttributes,
+      Superscript,
+      Subscript,
       Table.configure({
         resizable: true,
         lastColumnResizable: true,
         handleWidth: 10,
-        cellMinWidth: 36,
+        cellMinWidth: 16,
         allowTableNodeSelection: true,
       }),
       TableRow,
@@ -1272,11 +1138,14 @@ export function RichTextEditor({
       Color,
       Highlight.configure({ multicolor: true }),
       TextAlign.configure({ types: ["heading", "paragraph"] }),
+      ImportedStyleAttributes,
+      Superscript,
+      Subscript,
       Table.configure({
         resizable: true,
         lastColumnResizable: true,
         handleWidth: 10,
-        cellMinWidth: 36,
+        cellMinWidth: 16,
         allowTableNodeSelection: true,
       }),
       TableRow,
@@ -1366,11 +1235,6 @@ export function RichTextEditor({
       );
       const inImage = current.isActive("image");
       const imageAttrs = inImage ? current.getAttributes("image") : {};
-      const rawImageOpacity = Number(imageAttrs.opacity);
-      const imageBorder =
-        typeof imageAttrs.border === "string" && imageAttrs.border in IMAGE_BORDERS
-          ? imageAttrs.border
-          : "none";
       return {
         bold: current.isActive("bold"),
         italic: current.isActive("italic"),
@@ -1385,22 +1249,7 @@ export function RichTextEditor({
         highlight: current.isActive("highlight"),
         inTable: current.isActive("table"),
         inImage,
-        imageWidth: typeof imageAttrs.width === "number" ? imageAttrs.width : null,
-        imageHeight: typeof imageAttrs.height === "number" ? imageAttrs.height : null,
-        imageAlign:
-          imageAttrs.align === "center" || imageAttrs.align === "right"
-            ? imageAttrs.align
-            : "left",
-        imageRotate: normalizeRotation(imageAttrs.rotate),
-        imageFlipH: Boolean(imageAttrs.flipH),
-        imageFlipV: Boolean(imageAttrs.flipV),
-        imageBorder,
-        imageRounded: Boolean(imageAttrs.rounded),
-        imageShadow: Boolean(imageAttrs.shadow),
-        imageOpacity:
-          Number.isFinite(rawImageOpacity) && rawImageOpacity >= 10 && rawImageOpacity <= 100
-            ? rawImageOpacity
-            : 100,
+        image: normalizeImageAttrs(imageAttrs as Record<string, unknown>),
         headerCell: current.isActive("tableHeader"),
         canMergeCells: current.can().mergeCells(),
         cellAlign,
@@ -1952,6 +1801,28 @@ export function RichTextEditor({
       const dom = editor.view.dom as HTMLElement;
       if (!dom.isConnected || dom.offsetParent === null) return;
       const result = computePagination(editor, pageLayout);
+      const markers = result.sectionStarts ?? [];
+      const currentHf = headerFooterRef.current ?? headerFooter;
+      const currentSections = currentHf.sections ?? [];
+      if (markers.length > 0 && currentSections.length >= markers.length) {
+        let sectionsChanged = false;
+        const nextSections = currentSections.map((section, index) => {
+          const marker = markers[index];
+          if (!marker) return section;
+          const startPage = Math.max(2, marker.pageIndex + 1);
+          if (section.startPage === startPage) return section;
+          sectionsChanged = true;
+          return {
+            ...section,
+            startPage,
+            pageNumber: {
+              ...section.pageNumber,
+              startAt: currentHf.pageNumber.startAt + startPage - 1,
+            },
+          };
+        });
+        if (sectionsChanged) updateHeaderFooter({ sections: nextSections });
+      }
       const docChanged = editor.state.doc !== paginationDocRef.current;
       const changed = result.signature !== paginationSigRef.current || docChanged;
       if (changed) {
@@ -2040,16 +1911,22 @@ export function RichTextEditor({
         measured += 1;
       });
       if (measured === 0) return;
-      const headerOffset = mmToPx(headerFooter.headerFromTop);
-      const footerOffset = mmToPx(headerFooter.footerFromBottom);
       const count = Math.max(1, pageCount, heights.top.length, heights.bottom.length);
       const top = Array.from({ length: count }, (_, index) => {
         const height = heights.top[index];
-        return height ? headerOffset + height + HF_CONTENT_GAP_PX : 0;
+        if (!height) return 0;
+        const section = sectionIndexForPage(headerFooter, index);
+        const item = section > 0 ? headerFooter.sections?.[section - 1] : undefined;
+        const headerOffset = mmToPx(item?.headerFromTop ?? headerFooter.headerFromTop);
+        return headerOffset + height + HF_CONTENT_GAP_PX;
       });
       const bottom = Array.from({ length: count }, (_, index) => {
         const height = heights.bottom[index];
-        return height ? footerOffset + height + HF_CONTENT_GAP_PX : 0;
+        if (!height) return 0;
+        const section = sectionIndexForPage(headerFooter, index);
+        const item = section > 0 ? headerFooter.sections?.[section - 1] : undefined;
+        const footerOffset = mmToPx(item?.footerFromBottom ?? headerFooter.footerFromBottom);
+        return footerOffset + height + HF_CONTENT_GAP_PX;
       });
       const same = (first: number[], second: number[]) =>
         first.length === second.length &&
@@ -2115,13 +1992,6 @@ export function RichTextEditor({
     [],
   );
 
-  // Keep the size inputs in sync with the selected image without
-  // overwriting what the user is typing.
-  useEffect(() => {
-    setImgWidthDraft(state?.imageWidth != null ? String(state.imageWidth) : "");
-    setImgHeightDraft(state?.imageHeight != null ? String(state.imageHeight) : "");
-  }, [state?.imageWidth, state?.imageHeight, inImage]);
-
   useEffect(() => {
     setColumnWidthDraft(state?.columnWidth != null ? String(state.columnWidth) : "");
   }, [state?.columnWidth, state?.selectionFrom]);
@@ -2185,14 +2055,21 @@ export function RichTextEditor({
   const insertImage = (src: string, alt?: string) => {
     const url = src.trim();
     if (!activeEditor || !url) return;
-    activeEditor.chain().focus().setImage({ src: url, alt }).run();
+    const layout = readDefaultImageLayout();
+    activeEditor
+      .chain()
+      .focus()
+      .insertContent({
+        type: "image",
+        attrs: {
+          src: url,
+          ...(alt ? { alt } : {}),
+          ...layout,
+        },
+      })
+      .run();
     setOpenMenu(null);
     setImageUrl("");
-  };
-
-  const updateImage = (attrs: Record<string, unknown>) => {
-    if (!activeEditor) return;
-    activeEditor.chain().updateAttributes("image", attrs).run();
   };
 
   const updateActiveColumnWidth = (width: number | null) => {
@@ -2290,48 +2167,6 @@ export function RichTextEditor({
     applyColumnWidth(current + delta);
   };
 
-  const parseSizeInput = (raw: string): number | null => {
-    const trimmed = raw.trim();
-    if (!trimmed) return null;
-    const num = Number(trimmed);
-    if (!Number.isFinite(num)) return null;
-    return Math.max(16, Math.min(2000, Math.round(num)));
-  };
-
-  const applyImageSize = () => {
-    if (!editor || !inImage) return;
-    if (imgWidthDraft.trim() && !Number.isFinite(Number(imgWidthDraft))) return;
-    if (imgHeightDraft.trim() && !Number.isFinite(Number(imgHeightDraft))) return;
-    const width = parseSizeInput(imgWidthDraft);
-    const height = parseSizeInput(imgHeightDraft);
-    if (width === (state?.imageWidth ?? null) && height === (state?.imageHeight ?? null)) return;
-    setImgWidthDraft(width != null ? String(width) : "");
-    setImgHeightDraft(height != null ? String(height) : "");
-    updateImage({ width, height });
-  };
-
-  const hasPendingImageSize = () => {
-    const widthDraft = imgWidthDraft.trim();
-    const heightDraft = imgHeightDraft.trim();
-    const width = state?.imageWidth != null ? String(state.imageWidth) : "";
-    const height = state?.imageHeight != null ? String(state.imageHeight) : "";
-    return widthDraft !== width || heightDraft !== height;
-  };
-
-  const resetImageSize = () => {
-    setImgWidthDraft("");
-    setImgHeightDraft("");
-    updateImage({ width: null, height: null });
-  };
-
-  const setImageAlt = () => {
-    if (!activeEditor) return;
-    const previous = String(activeEditor.getAttributes("image").alt ?? "");
-    const input = window.prompt("Masukkan teks alternatif gambar:", previous);
-    if (input === null) return;
-    updateImage({ alt: input.trim() || null });
-  };
-
   const readImageFile = (file: File, onData: (dataUrl: string, fileName: string) => void) => {
     if (!file.type.startsWith("image/")) {
       window.alert("File harus berupa gambar.");
@@ -2346,15 +2181,6 @@ export function RichTextEditor({
       if (typeof reader.result === "string") onData(reader.result, file.name);
     };
     reader.readAsDataURL(file);
-  };
-
-  const onReplaceImageFile = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    readImageFile(file, (dataUrl) => {
-      updateImage({ src: dataUrl });
-    });
   };
 
   const onPickImageFile = (event: ChangeEvent<HTMLInputElement>) => {
@@ -3939,211 +3765,10 @@ export function RichTextEditor({
               </ToolButton>
             </div>
           ) : tab === "image" ? (
-            <div
-              id="rte-panel-image"
-              role="tabpanel"
-              aria-labelledby="rte-tab-image"
-              className="flex flex-wrap items-center gap-1 border-b border-line bg-canvas p-2"
-              onMouseDownCapture={(event) => {
-                // Tool buttons keep focus in the size inputs (mousedown is
-                // prevented), so commit a pending size before any button action.
-                if (
-                  (event.target as HTMLElement).closest("button") &&
-                  hasPendingImageSize()
-                ) {
-                  applyImageSize();
-                }
-              }}
-            >
-              <ToolButton
-                title="Rata kiri gambar"
-                active={state?.imageAlign === "left"}
-                disabled={!activeEditor}
-                onClick={() => updateImage({ align: "left" })}
-              >
-                <AlignLeft className="h-3.5 w-3.5" />
-              </ToolButton>
-              <ToolButton
-                title="Rata tengah gambar"
-                active={state?.imageAlign === "center"}
-                disabled={!activeEditor}
-                onClick={() => updateImage({ align: "center" })}
-              >
-                <AlignCenter className="h-3.5 w-3.5" />
-              </ToolButton>
-              <ToolButton
-                title="Rata kanan gambar"
-                active={state?.imageAlign === "right"}
-                disabled={!activeEditor}
-                onClick={() => updateImage({ align: "right" })}
-              >
-                <AlignRight className="h-3.5 w-3.5" />
-              </ToolButton>
-
-              <ToolbarDivider />
-
-              <input
-                type="number"
-                aria-label="Lebar gambar"
-                title="Lebar gambar (px)"
-                min={16}
-                max={2000}
-                placeholder="Lebar"
-                value={imgWidthDraft}
-                disabled={!activeEditor}
-                onChange={(event) => setImgWidthDraft(event.target.value)}
-                onBlur={applyImageSize}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    applyImageSize();
-                  }
-                }}
-                className="h-7 w-[4.5rem] rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40"
-              />
-              <span className="text-[10px] text-faint">x</span>
-              <input
-                type="number"
-                aria-label="Tinggi gambar"
-                title="Tinggi gambar (px)"
-                min={16}
-                max={2000}
-                placeholder="Tinggi"
-                value={imgHeightDraft}
-                disabled={!activeEditor}
-                onChange={(event) => setImgHeightDraft(event.target.value)}
-                onBlur={applyImageSize}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    applyImageSize();
-                  }
-                }}
-                className="h-7 w-[4.5rem] rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40"
-              />
-              <ToolButton
-                title="Reset ukuran gambar"
-                disabled={!activeEditor}
-                onClick={resetImageSize}
-              >
-                <Eraser className="h-3.5 w-3.5" />
-                <span className="text-[11px]">Reset</span>
-              </ToolButton>
-
-              <ToolbarDivider />
-
-              <ToolButton
-                title="Putar 90 derajat ke kiri"
-                disabled={!activeEditor}
-                onClick={() =>
-                  updateImage({ rotate: normalizeRotation((state?.imageRotate ?? 0) - 90) })
-                }
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-              </ToolButton>
-              <ToolButton
-                title="Putar 90 derajat ke kanan"
-                disabled={!activeEditor}
-                onClick={() =>
-                  updateImage({ rotate: normalizeRotation((state?.imageRotate ?? 0) + 90) })
-                }
-              >
-                <RotateCw className="h-3.5 w-3.5" />
-              </ToolButton>
-              <ToolButton
-                title="Balik horizontal"
-                active={state?.imageFlipH}
-                disabled={!activeEditor}
-                onClick={() => updateImage({ flipH: !state?.imageFlipH })}
-              >
-                <FlipHorizontal2 className="h-3.5 w-3.5" />
-              </ToolButton>
-              <ToolButton
-                title="Balik vertikal"
-                active={state?.imageFlipV}
-                disabled={!activeEditor}
-                onClick={() => updateImage({ flipV: !state?.imageFlipV })}
-              >
-                <FlipVertical2 className="h-3.5 w-3.5" />
-              </ToolButton>
-
-              <ToolbarDivider />
-
-              <select
-                aria-label="Bingkai gambar"
-                title="Bingkai gambar"
-                value={state?.imageBorder ?? "none"}
-                disabled={!activeEditor}
-                onChange={(event) => updateImage({ border: event.target.value })}
-                className="h-7 rounded-[4px] border border-line bg-canvas px-1.5 text-[11px] text-ink outline-none focus:border-brand disabled:opacity-40"
-              >
-                <option value="none">Tanpa bingkai</option>
-                <option value="thin">Bingkai tipis</option>
-                <option value="medium">Bingkai sedang</option>
-                <option value="thick">Bingkai tebal</option>
-              </select>
-              <ToolButton
-                title="Sudut membulat"
-                active={state?.imageRounded}
-                disabled={!activeEditor}
-                onClick={() => updateImage({ rounded: !state?.imageRounded })}
-              >
-                <span className="text-[11px]">Membulat</span>
-              </ToolButton>
-              <ToolButton
-                title="Bayangan gambar"
-                active={state?.imageShadow}
-                disabled={!activeEditor}
-                onClick={() => updateImage({ shadow: !state?.imageShadow })}
-              >
-                <span className="text-[11px]">Bayangan</span>
-              </ToolButton>
-
-              <ToolbarDivider />
-
-              <input
-                type="range"
-                aria-label="Transparansi gambar"
-                title="Transparansi gambar"
-                min={10}
-                max={100}
-                step={5}
-                value={state?.imageOpacity ?? 100}
-                disabled={!activeEditor}
-                onChange={(event) => updateImage({ opacity: Number(event.target.value) })}
-                className="h-7 w-24 accent-[#0075de] disabled:opacity-40"
-              />
-              <span className="w-9 text-[10px] text-muted">{state?.imageOpacity ?? 100}%</span>
-
-              <ToolbarDivider />
-
-              <ToolButton title="Teks alternatif gambar" disabled={!activeEditor} onClick={setImageAlt}>
-                <CaseSensitive className="h-3.5 w-3.5" />
-                <span className="text-[11px]">Alt</span>
-              </ToolButton>
-              <label
-                title="Ganti gambar"
-                className="flex h-7 cursor-pointer items-center justify-center gap-1 rounded-[4px] px-1.5 text-muted transition-colors hover:bg-warm hover:text-ink"
-              >
-                <Replace className="h-3.5 w-3.5" />
-                <span className="text-[11px]">Ganti</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  disabled={!activeEditor}
-                  className="sr-only"
-                  onChange={onReplaceImageFile}
-                />
-              </label>
-              <ToolButton
-                title="Hapus gambar"
-                disabled={!activeEditor}
-                onClick={() => activeEditor?.chain().focus().deleteSelection().run()}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span className="text-[11px]">Hapus gambar</span>
-              </ToolButton>
-            </div>
+            <ImageToolbarPanel
+              editor={activeEditor}
+              attrs={state?.image ?? normalizeImageAttrs(null)}
+            />
           ) : activeTab === "loop" && activeLoop ? (
             <LoopPanel
               tables={dataTables ?? []}

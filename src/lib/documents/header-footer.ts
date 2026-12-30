@@ -104,6 +104,12 @@ export function normalizeHeaderFooter(value: unknown): HeaderFooterConfig {
       if (seen.has(startPage)) continue;
       seen.add(startPage);
       const page = parseSectionPage(item.page);
+      const distance = (input: unknown): number | undefined => {
+        const value = Number(input);
+        return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : undefined;
+      };
+      const headerFromTop = distance(item.headerFromTop);
+      const footerFromBottom = distance(item.footerFromBottom);
       sections.push({
         startPage,
         header: part(item.header),
@@ -118,6 +124,8 @@ export function normalizeHeaderFooter(value: unknown): HeaderFooterConfig {
           startAt: pageNumber.startAt + startPage - 1,
         }),
         ...(page ? { page } : {}),
+        ...(headerFromTop !== undefined ? { headerFromTop } : {}),
+        ...(footerFromBottom !== undefined ? { footerFromBottom } : {}),
       });
     }
   }

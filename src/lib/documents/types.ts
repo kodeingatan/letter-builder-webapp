@@ -74,6 +74,9 @@ export interface HeaderFooterSection {
   pageNumber: PageNumberConfig;
   /** Own paper setup for this section. Missing means it inherits the page setup. */
   page?: SectionPageSetup;
+  /** Own header/footer distance from the paper edge, in mm. */
+  headerFromTop?: number;
+  footerFromBottom?: number;
 }
 
 export interface HeaderFooterConfig {

@@ -40,6 +40,37 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         />
       </head>
       <body suppressHydrationWarning>
+        <svg
+          aria-hidden="true"
+          focusable="false"
+          width="0"
+          height="0"
+          style={{ position: "absolute", width: 0, height: 0, overflow: "hidden" }}
+        >
+          <defs>
+            <filter id="rte-img-sharpen-low" colorInterpolationFilters="sRGB">
+              <feConvolveMatrix
+                order="3"
+                kernelMatrix="0 -0.5 0 -0.5 3 -0.5 0 -0.5 0"
+                preserveAlpha="true"
+              />
+            </filter>
+            <filter id="rte-img-sharpen-medium" colorInterpolationFilters="sRGB">
+              <feConvolveMatrix
+                order="3"
+                kernelMatrix="0 -0.75 0 -0.75 4 -0.75 0 -0.75 0"
+                preserveAlpha="true"
+              />
+            </filter>
+            <filter id="rte-img-sharpen-strong" colorInterpolationFilters="sRGB">
+              <feConvolveMatrix
+                order="3"
+                kernelMatrix="0 -1 0 -1 5 -1 0 -1 0"
+                preserveAlpha="true"
+              />
+            </filter>
+          </defs>
+        </svg>
         <ToastProvider>{children}</ToastProvider>
       </body>
     </html>

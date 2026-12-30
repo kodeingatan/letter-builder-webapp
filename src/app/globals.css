@@ -370,6 +370,12 @@
   border-radius: 4px;
 }
 
+.rte-content::after {
+  content: "";
+  display: table;
+  clear: both;
+}
+
 .rte-content img.ProseMirror-selectednode {
   outline: 2px solid #0075de;
   outline-offset: 2px;
@@ -752,18 +758,30 @@
   margin: 0;
 }
 
+.rte-page-content .tableWrapper,
+.rte-render-preview .tableWrapper {
+  overflow: visible;
+}
+
 .rte-page-content .rte-paginated-content .tableWrapper {
   margin: 0;
 }
 
 .rte-page-content .rte-paginated-content table {
+  max-width: 100%;
   font-size: 0.95em;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.rte-render-preview table {
+  max-width: 100%;
 }
 
 .rte-page-content .rte-paginated-content th,
 .rte-page-content .rte-paginated-content td {
   border-color: #3f3f3f;
-  padding: 4px 6px;
+  padding: 2px 6px;
 }
 
 .rte-page-content .rte-paginated-content th {

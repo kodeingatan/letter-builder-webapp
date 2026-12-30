@@ -11,6 +11,7 @@ import { ConfirmDialog } from "@/components/ui/dialog";
 import { SelectionCheckbox } from "@/components/ui/selection-checkbox";
 import { EmptyState, PageHeader } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
+import { ImportDocumentButton } from "@/features/templates/import-document-button";
 import { NewTemplateButton } from "@/features/templates/new-template-button";
 
 export interface TemplateListCard {
@@ -91,7 +92,12 @@ export function TemplatesIndex({
       <PageHeader
         title="Documents"
         description="Dokumen lengkap yang menyusun teks, variabel, dan component. Dipakai oleh step administrasi."
-        actions={<NewTemplateButton />}
+        actions={
+          <>
+            <ImportDocumentButton />
+            <NewTemplateButton />
+          </>
+        }
       />
 
       <div className="flex-1 overflow-y-auto p-4 sm:p-5">
@@ -100,7 +106,12 @@ export function TemplatesIndex({
             icon={<FileText className="h-4 w-4" />}
             title="Belum ada Documents"
             description="Buat Documents pertama, lalu susun kop surat, isi, dan blok tanda tangan."
-            action={<NewTemplateButton />}
+            action={
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <ImportDocumentButton />
+                <NewTemplateButton />
+              </div>
+            }
           />
         ) : (
           <div className="flex flex-col gap-3">

@@ -106,10 +106,35 @@ interface NodeBreak {
   attrs: Record<string, string>;
 }
 
+export interface PaginationSectionBreak {
+  pageIndex: number;
+  setup: PageSetupMm;
+}
+
 export interface PaginationResult {
   decorations: DecorationSet;
   pageCount: number;
   signature: string;
+  sectionStarts?: PaginationSectionBreak[];
+}
+
+function parseSectionSetup(raw: unknown): PageSetupMm | null {
+  if (typeof raw !== "string" || !raw) return null;
+  const [paper, orientation, top, right, bottom, left] = raw.split("|");
+  if (!paper || !(paper in PAPER_MM)) return null;
+  if (orientation !== "portrait" && orientation !== "landscape") return null;
+  const margins = [top, right, bottom, left].map(Number);
+  if (margins.some((value) => !Number.isFinite(value))) return null;
+  return {
+    paper: paper as PaperSize,
+    orientation,
+    margins: {
+      top: Math.max(0, Math.min(100, margins[0]!)),
+      right: Math.max(0, Math.min(100, margins[1]!)),
+      bottom: Math.max(0, Math.min(100, margins[2]!)),
+      left: Math.max(0, Math.min(100, margins[3]!)),
+    },
+  };
 }
 
 function gapWidget(position: number, height: number, key: string): Decoration {
@@ -152,6 +177,11 @@ function collectLeafUnits(editor: Editor): LeafUnit[] {
   });
 
   const units: LeafUnit[] = [];
+  const childElements = (element: HTMLElement) =>
+    Array.from(element.children).filter(
+      (child): child is HTMLElement =>
+        child instanceof HTMLElement && !child.hasAttribute("data-page-gap"),
+    );
   const collect = (node: ProseMirrorNode, offset: number, element: HTMLElement) => {
     if (node.type.name === "conditionalBlock") {
       const branchElements = Array.from(element.children).filter(
@@ -164,20 +194,34 @@ function collectLeafUnits(editor: Editor): LeafUnit[] {
         const branchElement = branchElements[branchIndex];
         branchIndex += 1;
         if (branchElement) {
-          const childElements = Array.from(branchElement.children).filter(
-            (child): child is HTMLElement =>
-              child instanceof HTMLElement && !child.hasAttribute("data-page-gap"),
-          );
+          const children = childElements(branchElement);
           let childIndex = 0;
           let childOffset = branchOffset + 1;
           branch.forEach((child) => {
-            const childElement = childElements[childIndex];
+            const childElement = children[childIndex];
             childIndex += 1;
             if (childElement) collect(child, childOffset, childElement);
             childOffset += child.nodeSize;
           });
         }
         branchOffset += branch.nodeSize;
+      });
+      return;
+    }
+    if (
+      node.type.name === "bulletList" ||
+      node.type.name === "orderedList" ||
+      node.type.name === "listItem" ||
+      node.type.name === "blockquote"
+    ) {
+      const children = childElements(element);
+      let childIndex = 0;
+      let childOffset = offset + 1;
+      node.forEach((child) => {
+        const childElement = children[childIndex];
+        childIndex += 1;
+        if (childElement) collect(child, childOffset, childElement);
+        childOffset += child.nodeSize;
       });
       return;
     }
@@ -292,6 +336,7 @@ export function computePagination(editor: Editor, layout: PageLayoutPx): Paginat
 
   const breaks: PaginationBreak[] = [];
   const nodeBreaks: NodeBreak[] = [];
+  const sectionStarts: PaginationSectionBreak[] = [];
   let extra = 0;
   let page = 0;
   let hasContentOnPage = false;
@@ -300,7 +345,7 @@ export function computePagination(editor: Editor, layout: PageLayoutPx): Paginat
   const addGap = (position: number, height: number, key: string) => {
     if (height <= 0.5) return;
     extra += height;
-    breaks.push({ position, height, key });
+    breaks.push({ position, height, key: `${key}:${height.toFixed(1)}` });
   };
 
   // Gap widgets that are already applied. Their document positions let a line
@@ -410,9 +455,10 @@ export function computePagination(editor: Editor, layout: PageLayoutPx): Paginat
     let pages = 0;
     let rowTop = tableTop;
 
+    const rowTolerance = 10;
     for (let index = 0; index < rows.length; index += 1) {
       const height = heights[index] ?? 0;
-      if (rowTop + height > pageLimit(page + pages) + 0.5) {
+      if (rowTop + height > pageLimit(page + pages) + rowTolerance) {
         const nextTop = pageTop(page + pages + 1);
         const delta = nextTop - rowTop;
         if (delta > 0.5) {
@@ -713,9 +759,9 @@ export function computePagination(editor: Editor, layout: PageLayoutPx): Paginat
     return { page: currentPage, bottom };
   };
 
-  const topBlocks: Array<{ from: number; to: number }> = [];
+  const topBlocks: Array<{ from: number; to: number; node: ProseMirrorNode }> = [];
   doc.forEach((node, offset) => {
-    topBlocks.push({ from: offset, to: offset + node.nodeSize });
+    topBlocks.push({ from: offset, to: offset + node.nodeSize, node });
   });
   const blockPage = new Map<number, number>();
   const ownerBlock = (position: number) =>
@@ -735,6 +781,9 @@ export function computePagination(editor: Editor, layout: PageLayoutPx): Paginat
     if (unit.kind === "pageBreak") {
       // A break with no visible content after it must not open a new sheet.
       if (index > lastContentIndex) continue;
+      const sectionSetup = parseSectionSetup(
+        doc.nodeAt(unit.position)?.attrs.sectionSetup,
+      );
       if (hasContentOnPage) {
         const nextTop = pageTop(page + 1);
         const gap = nextTop - bottom;
@@ -743,9 +792,14 @@ export function computePagination(editor: Editor, layout: PageLayoutPx): Paginat
         page += 1;
         while (bottom > pageLimit(page) + 0.5) page += 1;
       }
+      if (sectionSetup) sectionStarts.push({ pageIndex: page, setup: sectionSetup });
       hasContentOnPage = false;
       continue;
     }
+
+    // Ignore trailing empty blocks (for example ProseMirror's forced
+    // paragraph after a final table); they must not open an extra blank sheet.
+    if (index > lastContentIndex) continue;
 
     const node = doc.nodeAt(unit.position);
 
@@ -816,12 +870,17 @@ export function computePagination(editor: Editor, layout: PageLayoutPx): Paginat
   // Each top-level block takes the content width and left margin of the page
   // where it starts, so sections can use their own paper, orientation and
   // margins without touching earlier pages.
-  const blockDecorations = topBlocks.map((block) => {
+  const blockDecorations = topBlocks.flatMap((block) => {
+    if (block.node.type.name === "image" || block.node.type.name === "pageBreakNode") {
+      return [];
+    }
     const frame = frameAt(blockPage.get(block.from) ?? 0);
     const contentWidth = Math.max(40, frame.width - frame.marginLeft - frame.marginRight);
-    return Decoration.node(block.from, block.to, {
-      style: `margin-left:${Math.round(frame.marginLeft * 100) / 100}px;width:${Math.round(contentWidth * 100) / 100}px`,
-    });
+    return [
+      Decoration.node(block.from, block.to, {
+        style: `margin-left:${Math.round(frame.marginLeft * 100) / 100}px;width:${Math.round(contentWidth * 100) / 100}px`,
+      }),
+    ];
   });
   const geometrySignature = Array.from({ length: pageCount }, (_, item) => {
     const frame = frameAt(item);
@@ -837,7 +896,10 @@ export function computePagination(editor: Editor, layout: PageLayoutPx): Paginat
     pageCount,
     signature: `${geometrySignature}:${breaks
       .map((item) => `${item.key}@${item.position}+${item.height.toFixed(1)}`)
-      .join("|")}:${nodeBreaks.map((item) => `${item.from}-${item.to}${item.attrs.style ?? ""}`).join("|")}:${previewLog.join(",")}`,
+      .join("|")}:${nodeBreaks.map((item) => `${item.from}-${item.to}${item.attrs.style ?? ""}`).join("|")}:${previewLog.join(",")}:${sectionStarts
+      .map((item) => `${item.pageIndex}:${item.setup.paper}:${item.setup.orientation}`)
+      .join(",")}`,
+    ...(sectionStarts.length > 0 ? { sectionStarts } : {}),
   };
 }
 

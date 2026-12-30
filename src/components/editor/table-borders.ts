@@ -51,6 +51,9 @@ function parseBorders(element: HTMLElement): TableBorderMap | null {
         } else {
           value = `${width || "1px"} ${style || "solid"} ${color || "#3f3f3f"}`;
         }
+      } else {
+        const shorthand = element.style.getPropertyValue("border").trim();
+        if (shorthand) value = shorthand;
       }
     }
     if (value) result[side] = value;

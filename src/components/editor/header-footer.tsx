@@ -172,6 +172,19 @@ export function pageSetupForPage(
   return { paper: page.paper, orientation: page.orientation, margins: page.margins };
 }
 
+/** Header/footer distance from paper edge for a 0-based page. */
+export function headerFooterOffsetsForPage(
+  config: HeaderFooterConfig,
+  pageIndex: number,
+): { headerFromTop: number; footerFromBottom: number } {
+  const section = sectionIndexForPage(config, pageIndex);
+  const item = section > 0 ? config.sections?.[section - 1] : undefined;
+  return {
+    headerFromTop: item?.headerFromTop ?? config.headerFromTop,
+    footerFromBottom: item?.footerFromBottom ?? config.footerFromBottom,
+  };
+}
+
 /** Page number settings used by a section. */
 function pageNumberConfigForSection(
   config: HeaderFooterConfig,
@@ -431,8 +444,9 @@ export function HeaderFooterSheetMarks({
   const pageHeightPx = geometry.height;
   const marginLeftPx = geometry.marginLeft;
   const marginRightPx = geometry.marginRight;
-  const headerFromTopPx = mmToPx(config.headerFromTop);
-  const footerFromBottomPx = mmToPx(config.footerFromBottom);
+  const offsets = headerFooterOffsetsForPage(config, pageIndex);
+  const headerFromTopPx = mmToPx(offsets.headerFromTop);
+  const footerFromBottomPx = mmToPx(offsets.footerFromBottom);
   const variant = variantForPage(pageIndex, config);
   const sectionIndex = sectionIndexForPage(config, pageIndex);
   const header = getHeaderFooterPart(config, "header", variant, sectionIndex);
@@ -523,8 +537,6 @@ export function HeaderFooterLayer({
   fontFamily,
   fontSize,
 }: HeaderFooterLayerProps) {
-  const headerFromTopPx = mmToPx(config.headerFromTop);
-  const footerFromBottomPx = mmToPx(config.footerFromBottom);
   const emptyGeometry: PageGeometry = {
     top: 0,
     width: 0,
@@ -547,6 +559,9 @@ export function HeaderFooterLayer({
     const part = getHeaderFooterPart(config, slot, _variant, pageSection);
     const geometry = geometryAt(sheetIndex);
     const boxStyle = headerFooterTextStyle(part, fontFamily, fontSize);
+    const offsets = headerFooterOffsetsForPage(config, sheetIndex);
+    const headerFromTopPx = mmToPx(offsets.headerFromTop);
+    const footerFromBottomPx = mmToPx(offsets.footerFromBottom);
     return (
       <div
         data-hf-editor={slot}
@@ -589,6 +604,9 @@ export function HeaderFooterLayer({
         const pageNumberText = pageNumberInfo.text;
         const geometry = geometryAt(index);
         const y = geometry.top;
+        const offsets = headerFooterOffsetsForPage(config, index);
+        const headerFromTopPx = mmToPx(offsets.headerFromTop);
+        const footerFromBottomPx = mmToPx(offsets.footerFromBottom);
         const showEditor =
           Boolean(editing) &&
           editing?.pageIndex === index &&

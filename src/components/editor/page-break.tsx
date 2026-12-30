@@ -9,6 +9,18 @@ export const PageBreakNode = TiptapNode.create({
   atom: true,
   selectable: true,
   draggable: true,
+  addAttributes() {
+    return {
+      sectionSetup: {
+        default: null,
+        parseHTML: (element) => element.getAttribute("data-section-setup"),
+        renderHTML: (attributes) =>
+          attributes.sectionSetup
+            ? { "data-section-setup": attributes.sectionSetup as string }
+            : {},
+      },
+    };
+  },
   parseHTML() {
     return [
       { tag: "div[data-rte-page-break]" },
