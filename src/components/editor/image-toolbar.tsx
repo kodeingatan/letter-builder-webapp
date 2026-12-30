@@ -1656,7 +1656,7 @@ export function ImageToolbarPanel({ editor, attrs }: ImageToolbarPanelProps) {
           }
         }}
       >
-        <div className="relative flex flex-wrap items-center gap-1 border-b border-line bg-canvas p-2">
+        <div className="relative flex flex-wrap items-center gap-1 p-2">
           <RibbonGroup>
             <ToolButton
               title="Remove Background"
