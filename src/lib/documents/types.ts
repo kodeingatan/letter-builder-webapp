@@ -280,7 +280,7 @@ export const DEFAULT_PAGE: PageConfig = {
 
 export const PAPER_MM: Record<PaperSize, { width: number; height: number }> = {
   A4: { width: 210, height: 297 },
-  F4: { width: 215, height: 330 },
+  F4: { width: 215.94, height: 330.05 },
   Letter: { width: 215.9, height: 279.4 },
 };
 

@@ -51,7 +51,7 @@ function runs(inlines: ResolvedInline[], page: PageConfig): TextRun[] {
   );
 }
 
-function blockToDocx(block: ResolvedBlock, page: PageConfig): DocxBlock[] {
+async function blockToDocx(block: ResolvedBlock, page: PageConfig): Promise<DocxBlock[]> {
   switch (block.type) {
     case "paragraph":
       return [
@@ -193,7 +193,8 @@ export async function suratToDocx(workspace: SuratWorkspacePayload): Promise<Buf
 
   const children: Array<Paragraph | Table> = [];
 
-  workspace.steps.forEach((step, index) => {
+  for (let index = 0; index < workspace.steps.length; index += 1) {
+    const step = workspace.steps[index]!;
     if (index > 0) children.push(new Paragraph({ children: [new PageBreak()] }));
     const content = step.overrideContent ?? step.content;
     const blocks = renderDocument({
@@ -204,9 +205,9 @@ export async function suratToDocx(workspace: SuratWorkspacePayload): Promise<Buf
     });
 
     for (const block of blocks) {
-      children.push(...blockToDocx(block, step.page));
+      children.push(...(await blockToDocx(block, step.page)));
     }
-  });
+  }
 
   if (children.length === 0) {
     children.push(new Paragraph({ children: [new TextRun("Dokumen masih kosong.")] }));

@@ -116,6 +116,10 @@ export interface ImageAttrs {
   wrap: ImageWrapMode;
   wrapSide: "left" | "right";
   wrapDistance: number;
+  floatHAnchor: string | null;
+  floatHOffset: string | null;
+  floatVAnchor: string | null;
+  floatVOffset: string | null;
   position: ImagePosition;
   zIndex: number;
   hidden: boolean;
@@ -156,6 +160,10 @@ export const IMAGE_FORMATTING_DEFAULTS = {
   wrap: "inline" as ImageWrapMode,
   wrapSide: "left" as "left" | "right",
   wrapDistance: 12,
+  floatHAnchor: null as string | null,
+  floatHOffset: null as string | null,
+  floatVAnchor: null as string | null,
+  floatVOffset: null as string | null,
   position: "none" as ImagePosition,
   zIndex: 0,
   hidden: false,
@@ -284,6 +292,14 @@ export function normalizeImageAttrs(raw: Record<string, unknown> | null | undefi
     wrap: readEnum(attrs.wrap, IMAGE_WRAP_MODES, d.wrap),
     wrapSide: readEnum(attrs.wrapSide, ["left", "right"] as const, d.wrapSide),
     wrapDistance: clampNumber(attrs.wrapDistance, 0, 80, d.wrapDistance),
+    floatHAnchor:
+      typeof attrs.floatHAnchor === "string" && attrs.floatHAnchor ? attrs.floatHAnchor : null,
+    floatHOffset:
+      typeof attrs.floatHOffset === "string" && attrs.floatHOffset ? attrs.floatHOffset : null,
+    floatVAnchor:
+      typeof attrs.floatVAnchor === "string" && attrs.floatVAnchor ? attrs.floatVAnchor : null,
+    floatVOffset:
+      typeof attrs.floatVOffset === "string" && attrs.floatVOffset ? attrs.floatVOffset : null,
     position: readEnum(attrs.position, IMAGE_POSITIONS, d.position),
     zIndex: clampNumber(attrs.zIndex, -999, 999, d.zIndex),
     hidden: readBoolean(attrs.hidden),
@@ -775,6 +791,26 @@ const ResizableImageBase = TiptapImage.extend({
         parseHTML: (element) => readNumberAttr(element, "data-wrap-distance", 0, 80, 12),
         renderHTML: () => ({}),
       },
+      floatHAnchor: {
+        default: null,
+        parseHTML: (element) => element.getAttribute("data-float-horz-anchor"),
+        renderHTML: () => ({}),
+      },
+      floatHOffset: {
+        default: null,
+        parseHTML: (element) => element.getAttribute("data-float-horz-offset"),
+        renderHTML: () => ({}),
+      },
+      floatVAnchor: {
+        default: null,
+        parseHTML: (element) => element.getAttribute("data-float-vert-anchor"),
+        renderHTML: () => ({}),
+      },
+      floatVOffset: {
+        default: null,
+        parseHTML: (element) => element.getAttribute("data-float-vert-offset"),
+        renderHTML: () => ({}),
+      },
       position: {
         default: "none",
         parseHTML: (element) =>
@@ -843,6 +879,10 @@ const ResizableImageBase = TiptapImage.extend({
       "data-wrap": attrs.wrap !== "inline" ? attrs.wrap : null,
       "data-wrap-side": attrs.wrapSide !== "left" ? attrs.wrapSide : null,
       "data-wrap-distance": attrs.wrapDistance !== 12 ? String(attrs.wrapDistance) : null,
+      "data-float-horz-anchor": attrs.floatHAnchor,
+      "data-float-horz-offset": attrs.floatHOffset,
+      "data-float-vert-anchor": attrs.floatVAnchor,
+      "data-float-vert-offset": attrs.floatVOffset,
       "data-position": attrs.position !== "none" ? attrs.position : null,
       "data-z-index": attrs.zIndex !== 0 ? String(attrs.zIndex) : null,
       "data-hidden": attrs.hidden ? "true" : null,

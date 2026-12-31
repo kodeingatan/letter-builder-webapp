@@ -58,6 +58,12 @@ interface ParaProps {
   pStyle?: string;
   outlineLvl?: number;
   pageBreakBefore?: boolean;
+  contextualSpacing?: boolean;
+  borderTop?: string;
+  borderBottom?: string;
+  tabStops?: Array<{ val: string; pos: number }>;
+  markFontSize?: number;
+  markFontFamily?: string;
 }
 
 interface StyleDef {
@@ -99,14 +105,36 @@ interface DocxContext {
   imageCount: number;
   numberingCounters: Map<string, Map<number, number>>;
   tableMaxWidth?: number;
+  inTextBox?: boolean;
   inTableCell?: boolean;
+  tablePPr?: ParaProps;
   nextSectionByParagraph?: Map<XmlNode, PageConfig>;
+  sectionRefs?: SectionRefs;
+  sectionRefsList?: SectionRefs[];
+  sectionHf?: HeaderFooterConfig;
+  sectionHfParts?: SectionParts[];
+}
+
+interface SectionRefs {
+  headerRefs: Map<string, string>;
+  footerRefs: Map<string, string>;
+}
+
+interface SectionParts {
+  header?: HeaderFooterText;
+  footer?: HeaderFooterText;
+  firstHeader?: HeaderFooterText;
+  firstFooter?: HeaderFooterText;
+  evenHeader?: HeaderFooterText;
+  evenFooter?: HeaderFooterText;
 }
 
 interface NumberingLevel {
   format: string;
   start: number;
   text: string;
+  indentLeft?: number;
+  hanging?: number;
 }
 
 type InlinePiece =
@@ -128,6 +156,7 @@ interface InlineContext {
   ctx: DocxContext;
   paraRunBase: RunProps;
   imageAlign: "left" | "center" | "right";
+  paragraphSpaceAfter?: number;
 }
 
 interface RenderedParagraph {
@@ -138,6 +167,7 @@ interface RenderedParagraph {
     type: string | null;
     start: number;
     itemHtml: string;
+    bullet?: string;
   };
 }
 
@@ -283,14 +313,13 @@ function parseRunProps(node: XmlNode | null, ctx: Pick<DocxContext, "themeColors
   for (const child of node.children) {
     if (!child.tag) continue;
     switch (child.tag) {
-      case "b":
-      case "bCs": {
+      case "b": {
+        // bCs/iCs only affect complex-script text; Word renders Latin text non-bold without <w:b>.
         const value = parseToggle(child);
         if (value !== undefined) props.bold = value;
         break;
       }
-      case "i":
-      case "iCs": {
+      case "i": {
         const value = parseToggle(child);
         if (value !== undefined) props.italic = value;
         break;
@@ -431,6 +460,58 @@ function parseParaProps(node: XmlNode | null): ParaProps {
         if (value !== undefined) props.pageBreakBefore = value;
         break;
       }
+      case "contextualSpacing": {
+        const value = parseToggle(child);
+        if (value !== undefined) props.contextualSpacing = value;
+        break;
+      }
+      case "tabs": {
+        const stops: Array<{ val: string; pos: number }> = [];
+        for (const stop of child.children) {
+          if (stop.tag !== "tab") continue;
+          const val = (attr(stop, "val") ?? "").toLowerCase();
+          const pos = parseNumber(attr(stop, "pos"));
+          if (!val || val === "clear" || pos === undefined) continue;
+          stops.push({ val, pos });
+        }
+        if (stops.length > 0) props.tabStops = stops;
+        break;
+      }
+      case "rPr": {
+        const sz = parseNumber(attr(firstChild(child, "sz"), "val"));
+        if (sz !== undefined && sz > 0) props.markFontSize = sz / 2;
+        const fonts = firstChild(child, "rFonts");
+        const family = attr(fonts, "ascii") ?? attr(fonts, "hAnsi");
+        if (family) props.markFontFamily = family;
+        break;
+      }
+      case "pBdr": {
+        for (const side of child.children) {
+          if (side.tag !== "top" && side.tag !== "bottom") continue;
+          const val = (attr(side, "val") ?? "").toLowerCase();
+          if (!val || val === "none" || val === "nil") continue;
+          const sz = parseNumber(attr(side, "sz")) ?? 4;
+          const colorRaw = (attr(side, "color") ?? "").toLowerCase();
+          const color =
+            colorRaw && colorRaw !== "auto" ? `#${colorRaw.replace(/^#/, "")}` : "#000000";
+          const lineStyle =
+            val === "double"
+              ? "double"
+              : val.includes("dash")
+                ? "dashed"
+                : val.includes("dot")
+                  ? "dotted"
+                  : "solid";
+          const px =
+            val === "double"
+              ? Math.max(1, Math.round((sz / 2) * 100) / 100)
+              : Math.max(0.5, Math.round((sz / 6) * 100) / 100);
+          const css = `${px}px ${lineStyle} ${color}`;
+          if (side.tag === "top") props.borderTop = css;
+          else props.borderBottom = css;
+        }
+        break;
+      }
       default:
         break;
     }
@@ -553,7 +634,16 @@ function parseNumbering(root: XmlNode | null): Map<string, Map<number, Numbering
       const format = attr(firstChild(lvl, "numFmt"), "val") ?? "decimal";
       const start = parseNumber(attr(firstChild(lvl, "start"), "val")) ?? 1;
       const text = attr(firstChild(lvl, "lvlText"), "val") ?? "";
-      levels.set(ilvl, { format, start, text });
+      const lvlInd = firstChild(firstChild(lvl, "pPr"), "ind");
+      const indentLeft = parseNumber(attr(lvlInd, "left") ?? attr(lvlInd, "start"));
+      const hanging = parseNumber(attr(lvlInd, "hanging"));
+      levels.set(ilvl, {
+        format,
+        start,
+        text,
+        ...(indentLeft !== undefined ? { indentLeft } : {}),
+        ...(hanging !== undefined ? { hanging } : {}),
+      });
     }
     abstracts.set(id, levels);
   }
@@ -561,8 +651,17 @@ function parseNumbering(root: XmlNode | null): Map<string, Map<number, Numbering
     const numId = attr(num, "numId");
     const abstractId = attr(firstChild(num, "abstractNumId"), "val");
     if (numId && abstractId) {
-      const levels = abstracts.get(abstractId);
-      if (levels) result.set(numId, levels);
+      const source = abstracts.get(abstractId);
+      if (!source) continue;
+      const levels = new Map(source);
+      for (const override of childrenNamed(num, "lvlOverride")) {
+        const ilvl = parseNumber(attr(override, "ilvl")) ?? 0;
+        const startOverride = parseNumber(attr(firstChild(override, "startOverride"), "val"));
+        if (startOverride === undefined) continue;
+        const existing = levels.get(ilvl);
+        if (existing) levels.set(ilvl, { ...existing, start: startOverride });
+      }
+      result.set(numId, levels);
     }
   }
   return result;
@@ -818,7 +917,34 @@ function buildPageStyle(
   if (para.background) {
     styles.push(`background-color:${para.background}`);
   }
-  return styles.length > 0 ? ` style="${styles.join(";")}"` : "";
+  if (para.borderTop) {
+    styles.push(`border-top:${para.borderTop}`);
+  }
+  if (para.borderBottom) {
+    styles.push(`border-bottom:${para.borderBottom}`);
+  }
+  const styleAttr = styles.length > 0 ? ` style="${styles.join(";")}"` : "";
+  const tabAttr =
+    para.tabStops && para.tabStops.length > 0
+      ? ` data-tab-stops="${para.tabStops.map((stop) => `${stop.val}:${stop.pos}`).join(",")}"`
+      : "";
+  const markAttrs: string[] = [];
+  if (para.markFontSize !== undefined) {
+    markAttrs.push(`data-mark-font-size="${Math.round(para.markFontSize * 100) / 100}"`);
+  }
+  if (para.markFontFamily) {
+    markAttrs.push(`data-mark-font-family="${para.markFontFamily.replace(/["&<>]/g, "")}"`);
+  }
+  const markAttr = markAttrs.length > 0 ? ` ${markAttrs.join(" ")}` : "";
+  return `${styleAttr}${tabAttr}${markAttr}`;
+}
+
+function rowHeightAttrs(height: { value: number; rule: "atLeast" | "exact" } | undefined): string {
+  if (!height || !Number.isFinite(height.value) || height.value <= 0) return "";
+  return (
+    ` data-row-height="${Math.round(height.value)}"` +
+    (height.rule === "exact" ? ' data-row-height-rule="exact"' : "")
+  );
 }
 
 function wrapRunHtml(
@@ -931,6 +1057,10 @@ function imageHtmlFromAsset(
     wrap?: ImageWrap;
     wrapSide?: "left" | "right";
     wrapDistance?: number;
+    horzAnchor?: string;
+    horzOffset?: number;
+    vertAnchor?: string;
+    vertOffset?: number;
   },
 ): string | null {
   if (!asset?.url) return null;
@@ -992,6 +1122,18 @@ function imageHtmlFromAsset(
   } else if (wrap === "front" || wrap === "behind") {
     attrs.push(`data-wrap="${wrap}"`);
     if (align !== "left") attrs.push(`data-align="${align}"`);
+    if (options.horzAnchor) {
+      attrs.push(`data-float-horz-anchor="${escapeAttr(options.horzAnchor)}"`);
+    }
+    if (options.horzOffset !== undefined) {
+      attrs.push(`data-float-horz-offset="${options.horzOffset}"`);
+    }
+    if (options.vertAnchor) {
+      attrs.push(`data-float-vert-anchor="${escapeAttr(options.vertAnchor)}"`);
+    }
+    if (options.vertOffset !== undefined) {
+      attrs.push(`data-float-vert-offset="${options.vertOffset}"`);
+    }
   } else if (align !== "left") {
     attrs.push(`data-align="${align}"`);
   }
@@ -1002,6 +1144,11 @@ function anchorWrapInfo(node: XmlNode): {
   wrap?: ImageWrap;
   wrapSide?: "left" | "right";
   wrapDistance?: number;
+  align?: "left" | "center" | "right";
+  horzAnchor?: string;
+  horzOffset?: number;
+  vertAnchor?: string;
+  vertOffset?: number;
 } {
   const anchor = node.tag === "anchor" ? node : findDescendant(node, "anchor");
   if (!anchor) return {};
@@ -1028,7 +1175,28 @@ function anchorWrapInfo(node: XmlNode): {
   }
   if (hasWrap("wrapTopAndBottom")) return { wrap: "topBottom" };
   if (hasWrap("wrapNone")) {
-    return { wrap: attr(anchor, "behindDoc") === "1" ? "behind" : "front" };
+    const posH = findDescendant(anchor, "positionH");
+    const posV = findDescendant(anchor, "positionV");
+    const alignVal = (attr(findDescendant(posH, "align"), "val") ?? "").toLowerCase();
+    const rawHorzOffset = parseNumber(textOf(findDescendant(posH, "posOffset")));
+    const offset = rawHorzOffset ?? 0;
+    const align: "left" | "center" | "right" | undefined =
+      alignVal === "left" || alignVal === "center" || alignVal === "right"
+        ? alignVal
+        : rawHorzOffset === undefined && offset === 0
+          ? "left"
+          : undefined;
+    const horzAnchor = (attr(posH, "relativeFrom") ?? "").toLowerCase();
+    const vertAnchor = (attr(posV, "relativeFrom") ?? "").toLowerCase();
+    const vertOffset = parseNumber(textOf(findDescendant(posV, "posOffset")));
+    return {
+      wrap: attr(anchor, "behindDoc") === "1" ? "behind" : "front",
+      ...(align ? { align } : {}),
+      ...(rawHorzOffset !== undefined ? { horzOffset: rawHorzOffset } : {}),
+      ...(horzAnchor ? { horzAnchor } : {}),
+      ...(vertOffset !== undefined ? { vertOffset } : {}),
+      ...(vertAnchor ? { vertAnchor } : {}),
+    };
   }
   return {};
 }
@@ -1124,11 +1292,83 @@ function extractShapeLine(node: XmlNode): string | null {
   return `<p style="${style}"></p>`;
 }
 
+function extractTextBox(node: XmlNode, inline: InlineContext): string | null {
+  const content = findDescendant(node, "txbxContent");
+  if (!content) return null;
+  const previousInTextBox = inline.ctx.inTextBox;
+  inline.ctx.inTextBox = true;
+  let inner = "";
+  try {
+    inner = trimTrailingEmptyParagraphs(renderBlocks(content.children, inline.ctx));
+  } finally {
+    inline.ctx.inTextBox = previousInTextBox;
+  }
+  if (!inner) return null;
+  const { width, height } = imageSizeFromDrawing(node);
+  const widthPx = width && width > 0 ? width : 660;
+  // Word adds the cell border/padding around an exact-height table row; keep
+  // the drawn box the same height as the source shape.
+  const heightTwips =
+    height && height > 0 ? Math.max(120, Math.round(height * 15) - 62) : undefined;
+  const spPr = findDescendant(node, "spPr");
+  const ln = firstChild(spPr, "ln");
+  const lineWidthEmu = parseNumber(attr(ln, "w")) ?? 9525;
+  const borderPx = Math.max(0.5, Math.round((lineWidthEmu / 9525) * 100) / 100);
+  const solidFill = firstChild(spPr, "solidFill");
+  const srgb = solidFill ? firstChild(solidFill, "srgbClr") : null;
+  const scheme = solidFill ? firstChild(solidFill, "schemeClr") : null;
+  const fillRaw = (attr(srgb, "val") ?? attr(scheme, "val") ?? "").toLowerCase();
+  const background =
+    fillRaw && /^[0-9a-f]{6}$/.test(fillRaw)
+      ? `#${fillRaw}`
+      : fillRaw === "background1" || fillRaw === "light1"
+        ? "#ffffff"
+        : fillRaw === "text1" || fillRaw === "dark1"
+          ? "#000000"
+          : "#ffffff";
+  const bodyPr = findDescendant(node, "bodyPr");
+  const insetPt = (name: string, fallbackEmu: number): number => {
+    const value = parseNumber(attr(bodyPr, name));
+    const emu = value !== undefined ? value : fallbackEmu;
+    return Math.round((emu / 12700) * 100) / 100;
+  };
+  const top = insetPt("tIns", 45720);
+  const bottom = insetPt("bIns", 45720);
+  const left = insetPt("lIns", 91440);
+  const right = insetPt("rIns", 91440);
+  const widthPt = Math.round(widthPx * 0.75 * 100) / 100;
+  const marginBottom = inline.paragraphSpaceAfter
+    ? Math.round(twipsToPt(inline.paragraphSpaceAfter) * 10) / 10
+    : 0;
+  const cellStyle = [
+    `width:${widthPt}pt`,
+    `border:${borderPx}px solid #000000`,
+    `background-color:${background}`,
+    `padding:${top}pt ${right}pt ${bottom}pt ${left}pt`,
+    "vertical-align:top",
+  ].join(";");
+  const rowAttrs = rowHeightAttrs(heightTwips ? { value: heightTwips, rule: "exact" } : undefined);
+  const table =
+    `<table data-textbox="1" style="width:${widthPt}pt;margin-left:0;border-collapse:collapse;table-layout:fixed">` +
+    `<tbody><tr${rowAttrs}><td colwidth="${Math.round(widthPx * 100) / 100}" style="${cellStyle}">` +
+    `${inner}</td></tr></tbody></table>`;
+  const spacer =
+    marginBottom > 0
+      ? `<p style="margin:0;padding:0;margin-bottom:${marginBottom}pt;font-size:1pt;line-height:1"><span style="font-size:1pt">&#8203;</span></p>`
+      : "";
+  return table + spacer;
+}
+
 function drawingPieces(node: XmlNode, inline: InlineContext): InlinePiece[] {
   const result: InlinePiece[] = [];
   const images = extractDrawingImages(node, inline);
   if (images.length > 0) {
     for (const html of images) result.push({ kind: "image", html });
+    return result;
+  }
+  const textBox = extractTextBox(node, inline);
+  if (textBox) {
+    result.push({ kind: "block", html: textBox });
     return result;
   }
   const line = extractShapeLine(node);
@@ -1160,7 +1400,7 @@ function piecesFromRun(run: XmlNode, inline: InlineContext): InlineToken[] {
         break;
       }
       case "tab": {
-        pieces.push({ kind: "html", html: "&emsp;" });
+        pieces.push({ kind: "html", html: '<span data-rte-tab="1"></span>' });
         break;
       }
       case "br": {
@@ -1395,6 +1635,17 @@ function trimTrailingInlineSpace(html: string): string {
   return html.replace(/(?:\s|&nbsp;|&#160;|&emsp;)+(?=(?:<\/[a-z][^>]*>)*$)/gi, "");
 }
 
+function hasInlineRenderedContent(html: string): boolean {
+  if (/<(?:img|table|svg|video|canvas)\b/i.test(html)) return true;
+  return (
+    html
+      .replace(/<[^>]*>/g, "")
+      .replace(/&(nbsp|#160|#8203|zwnj);/gi, "")
+      .replace(/[\u00a0\u200b\u200c\u200d]/g, "")
+      .trim().length > 0
+  );
+}
+
 function piecesToNormalBlocks(
   pieces: InlinePiece[],
   tag: string,
@@ -1405,7 +1656,11 @@ function piecesToNormalBlocks(
   const flush = () => {
     if (!buffer) return;
     const cleaned = trimTrailingInlineSpace(buffer);
-    const hasContent = cleaned.replace(/<br>/g, "").trim().length > 0;
+    // A block (for example a line shape) already replaced this paragraph; a
+    // leftover tab-only anchor run must not add an extra empty paragraph.
+    const hasContent = blocks.length > 0
+      ? hasInlineRenderedContent(cleaned)
+      : cleaned.replace(/<br\s*\/?>/g, "").trim().length > 0;
     if (hasContent) {
       blocks.push(`<${tag}${attrs}>${cleaned}</${tag}>`);
     }
@@ -1416,11 +1671,27 @@ function piecesToNormalBlocks(
     if (piece.kind === "html") {
       buffer += piece.html;
     } else if (piece.kind === "block") {
-      if (buffer) flush();
+      if (buffer) {
+        const withoutImages = buffer.replace(/<img\b[^>]*>/gi, "");
+        const onlyImages = /<img\b/i.test(buffer) && !hasInlineRenderedContent(withoutImages);
+        if (onlyImages && piece.html.startsWith('<table data-textbox="1"')) {
+          // Floating images anchored in the same paragraph as an inline text
+          // box belong to that box's first paragraph; keep them there so the
+          // extra anchor paragraph does not add height.
+          const pStart = piece.html.search(/<p\b[^>]*>/i);
+          if (pStart >= 0) {
+            const openEnd = piece.html.indexOf(">", pStart) + 1;
+            blocks.push(piece.html.slice(0, openEnd) + buffer + piece.html.slice(openEnd));
+            buffer = "";
+            continue;
+          }
+        }
+        flush();
+      }
       blocks.push(piece.html);
     } else if (piece.kind === "image") {
-      if (buffer) flush();
-      blocks.push(piece.html);
+      // Keep anchored images in the paragraph that holds their anchor run.
+      buffer += piece.html;
     } else {
       if (buffer) flush();
       blocks.push('<div class="rte-page-break" data-rte-page-break="1"></div>');
@@ -1505,6 +1776,7 @@ function renderParagraph(
     : styleChain(ctx.styles, ctx.normalStyleId ?? undefined);
   const paraProps: ParaProps = mergeProps<ParaProps>(
     ctx.docDefaults.pPr,
+    ...(ctx.inTableCell && ctx.tablePPr ? [ctx.tablePPr] : []),
     ...paraChain.map((style) => style.pPr),
     directPPr,
   );
@@ -1523,6 +1795,10 @@ function renderParagraph(
   const styleName = styleDef?.name ?? "";
 
   const isList = paraProps.numId !== undefined && paraProps.numId !== "0";
+  // Word's contextualSpacing drops spacing between same-style paragraphs (list items).
+  if (isList && paraChain.some((style) => style.pPr.contextualSpacing)) {
+    if (directPPr.spaceAfter === undefined) paraProps.spaceAfter = 0;
+  }
   let level = listLevelInfo?.level ?? paraProps.ilvl ?? 0;
   if (isList && paraProps.ilvl === undefined && listLevelInfo?.level === undefined) {
     const styleLevel =
@@ -1532,7 +1808,12 @@ function renderParagraph(
   }
   const imageAlign: "left" | "center" | "right" =
     paraProps.align === "center" ? "center" : paraProps.align === "right" ? "right" : "left";
-  const inline: InlineContext = { ctx, paraRunBase, imageAlign };
+  const inline: InlineContext = {
+    ctx,
+    paraRunBase,
+    imageAlign,
+    paragraphSpaceAfter: paraProps.spaceAfter,
+  };
   const pieces = piecesFromParagraphChildren(node.children, inline);
 
   const baseFontSize = ctx.baseRun.fontSize ?? 12;
@@ -1545,6 +1826,15 @@ function renderParagraph(
     const numbering =
       numberingLevels?.get(level) ?? numberingLevels?.get(paraProps.ilvl ?? 0);
     const format = numbering?.format ?? "bullet";
+    // Word uses the numbering level indentation unless the paragraph sets its
+    // own indent; the List Paragraph style indent must not override it.
+    if (directPPr.indentLeft === undefined && numbering?.indentLeft !== undefined) {
+      paraProps.indentLeft = numbering.indentLeft;
+    }
+    if (directPPr.hanging === undefined && directPPr.firstLine === undefined) {
+      if (numbering?.hanging !== undefined) paraProps.hanging = numbering.hanging;
+    }
+    const listAttrs = buildPageStyle(paraProps, ctx.basePara, baseFontSize);
     const ordered = format !== "bullet" && format !== "none";
     const type = ordered ? LIST_TYPE_MAP[format] ?? "1" : null;
     let counters = ctx.numberingCounters.get(numId);
@@ -1565,10 +1855,17 @@ function renderParagraph(
       if (piece.kind === "html") inlineHtml += piece.html;
       else if (piece.kind === "block" || piece.kind === "image") imageBlocks.push(piece.html);
     }
-    const itemHtml = `<p${attrs}>${trimTrailingInlineSpace(inlineHtml)}</p>${imageBlocks.join("")}`;
+    const itemHtml = `<p${listAttrs}>${trimTrailingInlineSpace(inlineHtml)}</p>${imageBlocks.join("")}`;
     return {
       normalBlocks: [],
-      listInfo: { level, ordered, type, start, itemHtml },
+      listInfo: {
+        level,
+        ordered,
+        type,
+        start,
+        itemHtml,
+        ...(!ordered && numbering?.text ? { bullet: numbering.text } : {}),
+      },
     };
   }
 
@@ -1601,6 +1898,7 @@ interface TableCellData {
 interface TableRowData {
   cells: TableCellData[];
   isHeader: boolean;
+  height?: { value: number; rule: "atLeast" | "exact" };
 }
 
 interface TableStyleAttrs {
@@ -1628,7 +1926,8 @@ function borderCss(borderNode: XmlNode | null): string {
   const val = (attr(borderNode, "val") ?? "").toLowerCase();
   if (!val || val === "nil" || val === "none") return "none";
   const sz = parseNumber(attr(borderNode, "sz"));
-  const width = sz && sz > 0 ? Math.max(1, Math.round((sz / 8) * 2) / 2) : 1;
+  // Keep the Word width in points (sz is in 1/8 pt) so export can round-trip it.
+  const width = sz && sz > 0 ? Math.max(0.25, Math.round((sz / 8) * 100) / 100) : 0.75;
   const color = normalizeHex(attr(borderNode, "color")) ?? "#000000";
   const style =
     val === "double"
@@ -1638,7 +1937,7 @@ function borderCss(borderNode: XmlNode | null): string {
         : val === "dotted"
           ? "dotted"
           : "solid";
-  return `${width}px ${style} ${color}`;
+  return `${width}pt ${style} ${color}`;
 }
 
 function parseTableBorders(
@@ -1723,6 +2022,13 @@ function parseTableRowCells(
   const trPr = firstChild(tr, "trPr");
   const headerNode = firstChild(trPr, "tblHeader");
   const isHeader = Boolean(headerNode && parseToggle(headerNode) !== false);
+  const heightNode = firstChild(trPr, "trHeight");
+  const heightVal = parseNumber(attr(heightNode, "val"));
+  const heightRuleRaw = (attr(heightNode, "hRule") ?? "atLeast").toLowerCase();
+  const height =
+    heightVal && heightVal > 0 && heightRuleRaw !== "auto"
+      ? ({ value: heightVal, rule: heightRuleRaw === "exact" ? "exact" : "atLeast" } as const)
+      : undefined;
   const cells: TableCellData[] = [];
   let col = 0;
 
@@ -1751,6 +2057,10 @@ function parseTableRowCells(
         if (shading) styleParts.push(`background-color:${shading}`);
         if (padding) styleParts.push(padding);
         if (align && align !== "left") styleParts.push(`text-align:${align}`);
+        const vAlign = (attr(firstChild(tcPr, "vAlign"), "val") ?? "").toLowerCase();
+        if (vAlign === "center") styleParts.push("vertical-align:middle");
+        else if (vAlign === "bottom") styleParts.push("vertical-align:bottom");
+        else if (vAlign === "top") styleParts.push("vertical-align:top");
         const colwidth: number[] = [];
         for (let offset = 0; offset < gridSpan; offset += 1) {
           const rawWidth = grid[col + offset];
@@ -1778,7 +2088,7 @@ function parseTableRowCells(
     }
   };
   collectCells(tr.children);
-  return { cells, isHeader };
+  return { cells, isHeader, ...(height ? { height } : {}) };
 }
 
 function parseTableAlign(tblPr: XmlNode | null): "left" | "center" | "right" | undefined {
@@ -1789,105 +2099,34 @@ function parseTableAlign(tblPr: XmlNode | null): "left" | "center" | "right" | u
   return undefined;
 }
 
-interface ParsedCellList {
-  tag: "ol" | "ul";
-  attrs: string;
-  items: string[];
-}
-
-function parseSingleListHtml(html: string): ParsedCellList | null {
-  const trimmed = html.trim();
-  const match = /^<(ol|ul)([^>]*)>([\s\S]*?)<\/\1>([\s\S]*)$/i.exec(trimmed);
-  if (!match) return null;
-  const tail = (match[4] ?? "").replace(/<p[^>]*>(?:\s|<br\s*\/?>)*<\/p>/gi, "").trim();
-  if (tail) return null;
-  const tag = match[1]!.toLowerCase() as "ol" | "ul";
-  const attrs = match[2] ?? "";
-  const inner = match[3] ?? "";
-  const items = inner.match(/<li(?:\s[^>]*)?>[\s\S]*?<\/li>/gi) ?? [];
-  if (items.length === 0) return null;
-  const openCount = (inner.match(/<li(?:\s[^>]*)?>/gi) ?? []).length;
-  if (openCount !== items.length) return null;
-  if (inner.replace(/<li(?:\s[^>]*)?>[\s\S]*?<\/li>/gi, "").trim()) return null;
-  return { tag, attrs, items };
-}
-
-function splitListRow(row: TableRowData): TableRowData[] {
-  if (row.isHeader) return [row];
-  if (row.cells.some((cell) => cell.colspan > 1 || cell.rowspan > 1)) return [row];
-  const parsed = row.cells.map((cell) => parseSingleListHtml(cell.html));
-  if (parsed.filter(Boolean).length < 2) return [row];
-  const maxItems = Math.max(0, ...parsed.map((item) => item?.items.length ?? 0));
-  if (maxItems < 4) return [row];
-  const ranges: Array<[number, number]> = [
-    [0, 1],
-    [1, maxItems],
-  ];
-  const result: TableRowData[] = [];
-  for (let chunk = 0; chunk < ranges.length; chunk += 1) {
-    const [startIndex, endIndex] = ranges[chunk]!;
-    const cells = row.cells.map((cell, cellIndex) => {
-      const list = parsed[cellIndex];
-      let html: string;
-      if (list) {
-        const items = list.items.slice(startIndex, endIndex);
-        if (items.length === 0) {
-          html = "<p></p>";
-        } else {
-          const attrs = list.attrs.replace(/\sstart="[^"]*"/gi, "");
-          const cleanedItems = items.map((item) =>
-            item
-              .replace(
-                /<p([^>]*?)style="([^"]*)"/gi,
-                (_, before: string, style: string) =>
-                  `<p${before}style="margin-bottom:0;${style
-                    .replace(/margin-bottom\s*:\s*[^;]+;?/gi, "")
-                    .replace(/margin-left\s*:\s*[^;"]+;?/gi, "")}"`,
-              )
-              .replace(/<p>/gi, '<p style="margin-bottom:0">'),
-          );
-          if (list.tag === "ol") {
-            const baseMatch = /start="?(\d+)/i.exec(list.attrs);
-            const baseStart = baseMatch ? Number(baseMatch[1]) : 1;
-            const startNumber = baseStart + startIndex;
-            html = `<ol${attrs}${startNumber !== 1 ? ` start="${startNumber}"` : ""}>${cleanedItems.join("")}</ol>`;
-          } else {
-            html = `<ul${attrs}>${cleanedItems.join("")}</ul>`;
-          }
-        }
-      } else {
-        html = chunk === 0 ? cell.html : "<p></p>";
-      }
-      const styleParts = cell.styleParts.map((part) => {
-        if (chunk === 0 && /^border-bottom:/i.test(part)) return "border-bottom:none";
-        if (chunk > 0 && /^border-top:/i.test(part)) return "border-top:none";
-        return part;
-      });
-      const cellAttrs = [
-        cell.colspan > 1 ? `colspan="${cell.colspan}"` : "",
-        `colwidth="${cell.colwidth.join(",")}"`,
-        `style="${styleParts.join(";")}"`,
-      ]
-        .filter(Boolean)
-        .join(" ");
-      return { ...cell, html, styleParts, cellAttrs };
-    });
-    result.push({ cells, isHeader: row.isHeader });
-  }
-  return result;
-}
-
 function renderTable(tbl: XmlNode, ctx: DocxContext): string {
   const { tblPr, grid, rows, style } = parseTableContext(tbl, ctx);
+  const tblStyleId = attr(firstChild(tblPr, "tblStyle"), "val");
+  const tableStylePPr = tblStyleId
+    ? styleChain(ctx.styles, tblStyleId).map((styleDef) => styleDef.pPr)
+    : [];
+  const tablePPr = tableStylePPr.length > 0 ? mergeProps<ParaProps>(...tableStylePPr) : undefined;
   const parsedRows = rows.map((row) => parseTableRowCells(row, grid, style));
 
   for (const row of parsedRows) {
     for (const cell of row.cells) {
       const contentNodes = cell.node.children.filter((child) => child.tag !== "tcPr");
+      const tcPr = firstChild(cell.node, "tcPr");
+      // Word's hideMark removes the height of a trailing empty paragraph in
+      // these cells; drop that paragraph so the exported row has the same height.
+      if (tcPr && firstChild(tcPr, "hideMark") && contentNodes.length > 1) {
+        const last = contentNodes[contentNodes.length - 1];
+        if (last?.tag === "p" && last.children.every((child) => child.tag === "pPr")) {
+          contentNodes.pop();
+        }
+      }
       const previousInTableCell = ctx.inTableCell;
+      const previousTablePPr = ctx.tablePPr;
       ctx.inTableCell = true;
+      ctx.tablePPr = tablePPr;
       cell.html = renderBlocks(contentNodes, ctx) || "<p></p>";
       ctx.inTableCell = previousInTableCell;
+      ctx.tablePPr = previousTablePPr;
       cell.cellAttrs = [
         cell.colspan > 1 ? `colspan="${cell.colspan}"` : "",
         `colwidth="${cell.colwidth.join(",")}"`,
@@ -1923,11 +2162,14 @@ function renderTable(tbl: XmlNode, ctx: DocxContext): string {
       if (cell.vMerge === "restart") active.set(cell.colStart, cell);
       finalCells.push(cell);
     }
-    finalRows.push({ cells: finalCells, isHeader: row.isHeader });
+    finalRows.push({
+      cells: finalCells,
+      isHeader: row.isHeader,
+      ...(row.height ? { height: row.height } : {}),
+    });
   }
 
   const serializedRows = finalRows
-    .flatMap((row) => splitListRow(row))
     .map((row) => {
       const cells = row.cells
         .map((cell) => {
@@ -1940,7 +2182,7 @@ function renderTable(tbl: XmlNode, ctx: DocxContext): string {
           return `<${cell.tag}${extra ? ` ${extra}` : ""}>${cell.html}</${cell.tag}>`;
         })
         .join("");
-      return `<tr>${cells}</tr>`;
+      return `<tr${rowHeightAttrs(row.height)}>${cells}</tr>`;
     })
     .join("");
 
@@ -1960,8 +2202,53 @@ function renderTable(tbl: XmlNode, ctx: DocxContext): string {
     styleParts.push("margin-left:0", "margin-right:0");
   }
   if (zoom < 1) styleParts.push(`zoom:${Math.round(zoom * 1000) / 1000}`);
+  const tblpPr = firstChild(tblPr, "tblpPr");
+  const tblInd = parseNumber(attr(firstChild(tblPr, "tblInd"), "w"));
+  if (
+    tblInd !== undefined &&
+    tblInd > 0 &&
+    !tblpPr &&
+    align !== "center" &&
+    align !== "right"
+  ) {
+    styleParts.push(`margin-left:${Math.round(twipsToPt(tblInd) * 10) / 10}pt`);
+  }
   const tableStyle = styleParts.length > 0 ? ` style="${styleParts.join(";")}"` : "";
-  return `<table${tableStyle}><tbody>${serializedRows}</tbody></table>`;
+  const floatAttrs: string[] = [];
+  if (tblpPr) {
+    floatAttrs.push('data-table-float="1"');
+    const horzAnchor = (attr(tblpPr, "horzAnchor") ?? "").toLowerCase();
+    if (["margin", "page", "text"].includes(horzAnchor)) {
+      floatAttrs.push(`data-float-horz-anchor="${horzAnchor}"`);
+    }
+    const vertAnchor = (attr(tblpPr, "vertAnchor") ?? "").toLowerCase();
+    if (["margin", "page", "text"].includes(vertAnchor)) {
+      floatAttrs.push(`data-float-vert-anchor="${vertAnchor}"`);
+    }
+    const tblpXSpec = (attr(tblpPr, "tblpXSpec") ?? "").toLowerCase();
+    if (["left", "center", "right", "inside", "outside"].includes(tblpXSpec)) {
+      floatAttrs.push(`data-float-horz-spec="${tblpXSpec}"`);
+    }
+    const tblpYSpec = (attr(tblpPr, "tblpYSpec") ?? "").toLowerCase();
+    if (["top", "center", "bottom", "inside", "outside", "inline"].includes(tblpYSpec)) {
+      floatAttrs.push(`data-float-vert-spec="${tblpYSpec}"`);
+    }
+    const tblpX = parseNumber(attr(tblpPr, "tblpX"));
+    if (tblpX !== undefined) floatAttrs.push(`data-float-horz-offset="${tblpX}"`);
+    const tblpY = parseNumber(attr(tblpPr, "tblpY"));
+    if (tblpY !== undefined) floatAttrs.push(`data-float-vert-offset="${tblpY}"`);
+    for (const [key, name] of [
+      ["left", "leftFromText"],
+      ["right", "rightFromText"],
+      ["top", "topFromText"],
+      ["bottom", "bottomFromText"],
+    ] as const) {
+      const value = parseNumber(attr(tblpPr, name));
+      if (value !== undefined) floatAttrs.push(`data-float-${key}-from-text="${value}"`);
+    }
+  }
+  const floatAttrText = floatAttrs.length > 0 ? ` ${floatAttrs.join(" ")}` : "";
+  return `<table${floatAttrText}${tableStyle}><tbody>${serializedRows}</tbody></table>`;
 }
 
 interface FlatListItem {
@@ -1969,6 +2256,7 @@ interface FlatListItem {
   ordered: boolean;
   type: string | null;
   start: number;
+  bullet?: string;
   html: string;
 }
 
@@ -1976,6 +2264,7 @@ interface ListTreeNode {
   ordered: boolean;
   type: string | null;
   start: number;
+  bullet?: string;
   items: Array<{ html: string; children: ListTreeNode[] }>;
 }
 
@@ -1992,12 +2281,14 @@ function buildListTree(items: FlatListItem[]): ListTreeNode[] {
       !current ||
       item.level > current.level ||
       current.node.ordered !== item.ordered ||
-      current.node.type !== item.type;
+      current.node.type !== item.type ||
+      current.node.bullet !== item.bullet;
     if (needsNew) {
       const node: ListTreeNode = {
         ordered: item.ordered,
         type: item.type,
         start: item.start,
+        ...(item.bullet ? { bullet: item.bullet } : {}),
         items: [],
       };
       if (stack.length === 0 || !current) {
@@ -2031,6 +2322,9 @@ function renderListTree(nodes: ListTreeNode[]): string {
       const attrs: string[] = [];
       if (node.ordered && node.start !== 1) attrs.push(`start="${node.start}"`);
       if (node.ordered && node.type && node.type !== "1") attrs.push(`type="${node.type}"`);
+      if (!node.ordered && node.bullet && node.bullet !== "•" && node.bullet !== "●") {
+        attrs.push(`data-bullet="${escapeAttr(node.bullet)}"`);
+      }
       const items = node.items
         .map(
           (item) =>
@@ -2066,6 +2360,7 @@ function renderBlocks(nodes: XmlNode[], ctx: DocxContext): string {
               ordered: rendered.listInfo.ordered,
               type: rendered.listInfo.type,
               start: rendered.listInfo.start,
+              ...(rendered.listInfo.bullet ? { bullet: rendered.listInfo.bullet } : {}),
               html: rendered.listInfo.itemHtml,
             });
           } else {
@@ -2113,6 +2408,7 @@ function parseSectionPage(
   sectPr: XmlNode | null,
   ctx: DocxContext,
   collectHeaderFooter = true,
+  sectionIndex = 0,
 ): PageConfig {
   const base: PageConfig = {
     ...DEFAULT_PAGE,
@@ -2178,8 +2474,6 @@ function parseSectionPage(
     },
   };
 
-  if (!collectHeaderFooter) return page;
-
   const parseRefs = (refTag: "headerReference" | "footerReference"): Map<string, string> => {
     const result = new Map<string, string>();
     for (const ref of childrenNamed(sectPr, refTag)) {
@@ -2198,10 +2492,12 @@ function parseSectionPage(
   const differentFirst = Boolean(titlePgNode && parseToggle(titlePgNode) !== false);
   const differentOddEven = headerRefs.has("even") || footerRefs.has("even");
 
-  (ctx as DocxContext & { sectionRefs?: unknown }).sectionRefs = {
-    headerRefs,
-    footerRefs,
-  };
+  const refs = { headerRefs, footerRefs };
+  const refsList = ctx.sectionRefsList ?? [];
+  refsList[sectionIndex] = refs;
+  ctx.sectionRefsList = refsList;
+  ctx.sectionRefs = refs;
+  if (!collectHeaderFooter) return page;
 
   if (
     headerRefs.size > 0 ||
@@ -2226,7 +2522,7 @@ function parseSectionPage(
           : 12.7,
       pageNumber: { margin: null, format: "decimal", startAt: 1 },
     };
-    (ctx as DocxContext & { sectionHf?: HeaderFooterConfig }).sectionHf = hf;
+    ctx.sectionHf = hf;
   }
 
   return page;
@@ -2257,16 +2553,12 @@ async function renderHeaderFooterParts(
   ctx: DocxContext,
   page: PageConfig,
 ): Promise<void> {
-  const sectionRefs = (ctx as DocxContext & {
-    sectionRefs?: { headerRefs: Map<string, string>; footerRefs: Map<string, string> };
-  }).sectionRefs;
-  const sectionHf = (ctx as DocxContext & { sectionHf?: HeaderFooterConfig }).sectionHf;
+  const sectionRefs = ctx.sectionRefs;
+  const sectionRefsList = ctx.sectionRefsList ?? (sectionRefs ? [sectionRefs] : []);
+  const sectionHf = ctx.sectionHf;
   if (!sectionRefs || !sectionHf) return;
 
-  const renderPart = async (
-    kind: "header" | "footer",
-    relId: string,
-  ): Promise<HeaderFooterText | null> => {
+  const renderPart = async (relId: string): Promise<HeaderFooterText | null> => {
     const rel = ctx.relationships.get(relId);
     if (!rel) return null;
     const partPath = path.posix.normalize(
@@ -2294,30 +2586,57 @@ async function renderHeaderFooterParts(
     }
     const container = root.tag === "hdr" || root.tag === "ftr" ? root : root.children.find((child) => child.tag === "hdr" || child.tag === "ftr");
     const children = container?.children ?? root.children;
-    const html = trimTrailingEmptyParagraphs(renderBlocks(children, partCtx));
-    if (!html) return null;
+    const html = renderBlocks(children, partCtx);
+    // Trailing empty paragraphs in a header/footer count for its height in Word.
+    if (!trimTrailingEmptyParagraphs(html)) return null;
     return { left: "", center: "", right: "", html };
   };
 
-  const assign = async (
-    refs: Map<string, string>,
+  const partCache = new Map<string, HeaderFooterText | null>();
+  const renderCached = async (
     kind: "header" | "footer",
-  ) => {
-    for (const [type, relId] of refs) {
-      const text = await renderPart(kind, relId);
-      if (!text) continue;
-      if (kind === "header") {
-        if (type === "default") sectionHf.header = text;
-        else if (type === "first") sectionHf.firstHeader = text;
-        else if (type === "even") sectionHf.evenHeader = text;
-      } else if (type === "default") sectionHf.footer = text;
-      else if (type === "first") sectionHf.firstFooter = text;
-      else if (type === "even") sectionHf.evenFooter = text;
-    }
+    relId: string,
+  ): Promise<HeaderFooterText | null> => {
+    const key = `${kind}:${relId}`;
+    if (!partCache.has(key)) partCache.set(key, await renderPart(relId));
+    return partCache.get(key) ?? null;
   };
 
-  await assign(sectionRefs.headerRefs, "header");
-  await assign(sectionRefs.footerRefs, "footer");
+  const partKey = (kind: "header" | "footer", type: string): keyof SectionParts => {
+    if (kind === "header") {
+      if (type === "first") return "firstHeader";
+      if (type === "even") return "evenHeader";
+      return "header";
+    }
+    if (type === "first") return "firstFooter";
+    if (type === "even") return "evenFooter";
+    return "footer";
+  };
+  const perSection: SectionParts[] = [];
+  let inherited: SectionParts = {};
+  for (const refs of sectionRefsList) {
+    const parts: SectionParts = { ...inherited };
+    if (refs) {
+      for (const [type, relId] of refs.headerRefs) {
+        const text = await renderCached("header", relId);
+        if (text) parts[partKey("header", type)] = text;
+      }
+      for (const [type, relId] of refs.footerRefs) {
+        const text = await renderCached("footer", relId);
+        if (text) parts[partKey("footer", type)] = text;
+      }
+    }
+    perSection.push(parts);
+    inherited = parts;
+  }
+  const first = perSection[0] ?? {};
+  if (first.header) sectionHf.header = first.header;
+  if (first.footer) sectionHf.footer = first.footer;
+  if (first.firstHeader) sectionHf.firstHeader = first.firstHeader;
+  if (first.firstFooter) sectionHf.firstFooter = first.firstFooter;
+  if (first.evenHeader) sectionHf.evenHeader = first.evenHeader;
+  if (first.evenFooter) sectionHf.evenFooter = first.evenFooter;
+  ctx.sectionHfParts = perSection.slice(1);
 
   const hasContent = (part: HeaderFooterText | undefined) =>
     Boolean(part && (part.html?.trim() || part.left || part.center || part.right));
@@ -2408,8 +2727,8 @@ export async function convertDocxToDocument(
   if (finalSectPr) sectionNodes.push(finalSectPr);
   const allSetups =
     sectionNodes.length > 0
-      ? sectionNodes.map((node, index) => parseSectionPage(node, ctx, index === 0))
-      : [parseSectionPage(null, ctx, true)];
+      ? sectionNodes.map((node, index) => parseSectionPage(node, ctx, index === 0, index))
+      : [parseSectionPage(null, ctx, true, 0)];
   const page = allSetups[0]!;
 
   const sectionIndexByNode = new Map<XmlNode, number>();
@@ -2456,20 +2775,28 @@ export async function convertDocxToDocument(
     };
     let previousHeader = hf.headerFromTop;
     let previousFooter = hf.footerFromBottom;
+    const sectionParts = ctx.sectionHfParts ?? [];
     const sections: HeaderFooterSection[] = allSetups.slice(1).map((setup, index) => {
       const sectNode = sectionNodes[index + 1];
       const headerFromTop = readDistance(sectNode, "header", previousHeader);
       const footerFromBottom = readDistance(sectNode, "footer", previousFooter);
       previousHeader = headerFromTop;
       previousFooter = footerFromBottom;
+      const parts = sectionParts[index] ?? {};
+      const header = parts.header ?? hf.header;
+      const footer = parts.footer ?? hf.footer;
+      const firstHeader = parts.firstHeader ?? hf.firstHeader;
+      const firstFooter = parts.firstFooter ?? hf.firstFooter;
+      const evenHeader = parts.evenHeader ?? hf.evenHeader;
+      const evenFooter = parts.evenFooter ?? hf.evenFooter;
       return {
         startPage: index + 2,
-        header: clonePart(hf.header),
-        footer: clonePart(hf.footer),
-        ...(hf.firstHeader ? { firstHeader: clonePart(hf.firstHeader) } : {}),
-        ...(hf.firstFooter ? { firstFooter: clonePart(hf.firstFooter) } : {}),
-        ...(hf.evenHeader ? { evenHeader: clonePart(hf.evenHeader) } : {}),
-        ...(hf.evenFooter ? { evenFooter: clonePart(hf.evenFooter) } : {}),
+        header: clonePart(header),
+        footer: clonePart(footer),
+        ...(firstHeader ? { firstHeader: clonePart(firstHeader) } : {}),
+        ...(firstFooter ? { firstFooter: clonePart(firstFooter) } : {}),
+        ...(evenHeader ? { evenHeader: clonePart(evenHeader) } : {}),
+        ...(evenFooter ? { evenFooter: clonePart(evenFooter) } : {}),
         pageNumber: {
           ...hf.pageNumber,
           startAt: hf.pageNumber.startAt + index + 1,

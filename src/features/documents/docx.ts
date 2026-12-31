@@ -143,105 +143,59 @@ function partIsEmpty(part: HeaderFooterText | undefined): boolean {
   return partBodyHtml(part).trim().length === 0;
 }
 
-function partDocxChildren(
+async function partDocxChildren(
   part: HeaderFooterText,
   page: PageConfig,
   info: HeaderFooterDocxInfo,
-): DocxBlock[] {
+): Promise<DocxBlock[]> {
   const html = resolvePartHtml(part, info);
   if (!html.trim()) return [];
   return richTextHtmlToDocx(html, page, { fields: { ...DOCX_FIELDS } });
 }
 
-function buildHeader(
+async function buildHeader(
   part: HeaderFooterText | undefined,
   page: PageConfig,
   info: HeaderFooterDocxInfo,
-): Header | undefined {
+): Promise<Header | undefined> {
   if (partIsEmpty(part)) return undefined;
-  const children = partDocxChildren(part!, page, info);
+  const children = await partDocxChildren(part!, page, info);
   return children.length > 0 ? new Header({ children }) : undefined;
 }
 
-function buildFooter(
+async function buildFooter(
   part: HeaderFooterText | undefined,
   page: PageConfig,
   info: HeaderFooterDocxInfo,
-): Footer | undefined {
+): Promise<Footer | undefined> {
   if (partIsEmpty(part)) return undefined;
-  const children = partDocxChildren(part!, page, info);
+  const children = await partDocxChildren(part!, page, info);
   return children.length > 0 ? new Footer({ children }) : undefined;
 }
 
-function estimatePartHeightMm(part: HeaderFooterText | undefined, page: PageConfig): number {
-  if (!part) return 0;
-  const html = partBodyHtml(part);
-  if (!html.trim()) return 0;
-  const text = html
-    .replace(/<[^>]*>/g, " ")
-    .replace(/&nbsp;/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const rows = (html.match(/<tr\b/gi) ?? []).length;
-  const fontPt = part.format?.fontSize ?? Math.max(8, page.fontSize - 2);
-  const lineMm = fontPt * 1.25 * 0.3528;
-  const base = PAPER_MM[page.paper];
-  const pageWidth = page.orientation === "landscape" ? base.height : base.width;
-  const contentWidth = Math.max(20, pageWidth - page.margins.left - page.margins.right);
-  const charsPerLine = Math.max(10, Math.floor(contentWidth / (fontPt * 0.5 * 0.3528)));
-  const textLines = Math.max(1, Math.ceil(text.length / charsPerLine));
-  const lines = rows > 0 ? Math.max(rows, textLines) : textLines;
-  return lines * lineMm + 3;
-}
-
-function maxPartHeightMm(parts: Array<HeaderFooterText | undefined>, page: PageConfig): number {
-  return parts.reduce((max, part) => Math.max(max, estimatePartHeightMm(part, page)), 0);
-}
-
-function sectionOptions(
+async function sectionOptions(
   page: PageConfig,
   hf: HeaderFooterConfig,
   children: DocxBlock[],
   info: HeaderFooterDocxInfo,
-): ISectionOptions {
+): Promise<ISectionOptions> {
   const base = PAPER_MM[page.paper];
   const landscape = page.orientation === "landscape";
-  const headerParts: Array<HeaderFooterText | undefined> = [hf.header];
-  const footerParts: Array<HeaderFooterText | undefined> = [hf.footer];
-  if (hf.differentFirst) {
-    headerParts.push(hf.firstHeader);
-    footerParts.push(hf.firstFooter);
-  }
-  if (hf.differentOddEven) {
-    headerParts.push(hf.evenHeader);
-    footerParts.push(hf.evenFooter);
-  }
-  const headerHeight = maxPartHeightMm(headerParts, page);
-  const footerHeight = maxPartHeightMm(footerParts, page);
-  const topMargin = Math.max(
-    page.margins.top,
-    headerHeight > 0 ? hf.headerFromTop + headerHeight + 4 : page.margins.top,
-  );
-  const bottomMargin = Math.max(
-    page.margins.bottom,
-    footerHeight > 0 ? hf.footerFromBottom + footerHeight + 4 : page.margins.bottom,
-  );
-
   const headers: { default?: Header; first?: Header; even?: Header } = {};
   const footers: { default?: Footer; first?: Footer; even?: Footer } = {};
-  const defaultHeader = buildHeader(hf.header, page, info);
-  const defaultFooter = buildFooter(hf.footer, page, info);
+  const defaultHeader = await buildHeader(hf.header, page, info);
+  const defaultFooter = await buildFooter(hf.footer, page, info);
   if (defaultHeader) headers.default = defaultHeader;
   if (defaultFooter) footers.default = defaultFooter;
   if (hf.differentFirst) {
-    const firstHeader = buildHeader(hf.firstHeader, page, info);
-    const firstFooter = buildFooter(hf.firstFooter, page, info);
+    const firstHeader = await buildHeader(hf.firstHeader, page, info);
+    const firstFooter = await buildFooter(hf.firstFooter, page, info);
     if (firstHeader) headers.first = firstHeader;
     if (firstFooter) footers.first = firstFooter;
   }
   if (hf.differentOddEven) {
-    const evenHeader = buildHeader(hf.evenHeader, page, info);
-    const evenFooter = buildFooter(hf.evenFooter, page, info);
+    const evenHeader = await buildHeader(hf.evenHeader, page, info);
+    const evenFooter = await buildFooter(hf.evenFooter, page, info);
     if (evenHeader) headers.even = evenHeader;
     if (evenFooter) footers.even = evenFooter;
   }
@@ -251,14 +205,16 @@ function sectionOptions(
       titlePage: hf.differentFirst,
       page: {
         size: {
-          width: convertMillimetersToTwip(landscape ? base.height : base.width),
-          height: convertMillimetersToTwip(landscape ? base.width : base.height),
+          // docx swaps width/height itself when orientation is LANDSCAPE.
+          width: convertMillimetersToTwip(base.width),
+          height: convertMillimetersToTwip(base.height),
           orientation: landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT,
         },
         margin: {
-          top: convertMillimetersToTwip(topMargin),
+          // Keep the page's own margins: Word places headers/footers independently.
+          top: convertMillimetersToTwip(page.margins.top),
           right: convertMillimetersToTwip(page.margins.right),
-          bottom: convertMillimetersToTwip(bottomMargin),
+          bottom: convertMillimetersToTwip(page.margins.bottom),
           left: convertMillimetersToTwip(page.margins.left),
           header: convertMillimetersToTwip(hf.headerFromTop),
           footer: convertMillimetersToTwip(hf.footerFromBottom),
@@ -275,6 +231,75 @@ function sectionOptions(
   };
 }
 
+interface SectionSplit {
+  html: string;
+  setup?: {
+    paper: PageConfig["paper"];
+    orientation: PageConfig["orientation"];
+    margins: PageConfig["margins"];
+  };
+}
+
+const SECTION_BREAK_PATTERN =
+  /<div class="rte-page-break" data-rte-page-break="1" data-section-setup="([^"]*)"><\/div>/g;
+
+function parseSectionSetup(value: string | undefined): SectionSplit["setup"] {
+  if (!value) return undefined;
+  const [paper, orientation, top, right, bottom, left] = value.split("|");
+  const validPaper =
+    paper === "A4" || paper === "F4" || paper === "Letter" ? paper : undefined;
+  const toNumber = (raw: string | undefined): number | undefined => {
+    const numeric = Number(raw);
+    return Number.isFinite(numeric) && numeric > 0 ? numeric : undefined;
+  };
+  const margins = {
+    top: toNumber(top),
+    right: toNumber(right),
+    bottom: toNumber(bottom),
+    left: toNumber(left),
+  };
+  if (
+    !validPaper ||
+    margins.top === undefined ||
+    margins.right === undefined ||
+    margins.bottom === undefined ||
+    margins.left === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    paper: validPaper,
+    orientation: orientation === "landscape" ? "landscape" : "portrait",
+    margins: {
+      top: margins.top,
+      right: margins.right,
+      bottom: margins.bottom,
+      left: margins.left,
+    },
+  };
+}
+
+/** Splits rich HTML on section-break markers produced by the DOCX importer. */
+function splitHtmlSections(html: string): SectionSplit[] {
+  const sections: SectionSplit[] = [];
+  let pendingSetup: SectionSplit["setup"];
+  let cursor = 0;
+  const push = (chunk: string) => {
+    sections.push({ html: chunk, ...(pendingSetup ? { setup: pendingSetup } : {}) });
+    pendingSetup = undefined;
+  };
+  for (const match of html.matchAll(SECTION_BREAK_PATTERN)) {
+    push(html.slice(cursor, match.index));
+    pendingSetup = parseSectionSetup(match[1]);
+    cursor = match.index + match[0].length;
+  }
+  push(html.slice(cursor));
+  while (sections.length > 1 && sections[sections.length - 1]!.html.trim() === "") {
+    sections.pop();
+  }
+  return sections;
+}
+
 export async function documentToDocx(
   record: DocumentExportInput,
   components: DocumentExportComponent[] = [],
@@ -282,10 +307,6 @@ export async function documentToDocx(
   const page = record.page;
   const hf = normalizeHeaderFooter(page.headerFooter);
   const html = documentContentHtml(record.content, components);
-  const children = html.trim() ? richTextHtmlToDocx(html, page) : [];
-  if (children.length === 0) {
-    children.push(new Paragraph({ children: [new TextRun("Dokumen masih kosong.")] }));
-  }
   const info: HeaderFooterDocxInfo = {
     author: "Administrator",
     fileName: `${record.name || "Documents"}.docx`,
@@ -293,6 +314,51 @@ export async function documentToDocx(
     title: record.name || "Documents",
     styleRef: "Judul bab",
   };
+
+  const parts = html.trim() ? splitHtmlSections(html) : [{ html: "" }];
+  const docxSections: ISectionOptions[] = [];
+  let totalChildren = 0;
+
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index]!;
+    const override = index > 0 ? hf.sections?.[index - 1] : undefined;
+    const sectionSetup = override?.page ?? part.setup;
+    const sectionPage: PageConfig = sectionSetup
+      ? {
+          ...page,
+          paper: sectionSetup.paper,
+          orientation: sectionSetup.orientation,
+          margins: { ...sectionSetup.margins },
+        }
+      : page;
+    const sectionHf: HeaderFooterConfig = override
+      ? {
+          ...hf,
+          header: override.header ?? hf.header,
+          footer: override.footer ?? hf.footer,
+          firstHeader: override.firstHeader ?? hf.firstHeader,
+          firstFooter: override.firstFooter ?? hf.firstFooter,
+          evenHeader: override.evenHeader ?? hf.evenHeader,
+          evenFooter: override.evenFooter ?? hf.evenFooter,
+          pageNumber: override.pageNumber ?? hf.pageNumber,
+          headerFromTop: override.headerFromTop ?? hf.headerFromTop,
+          footerFromBottom: override.footerFromBottom ?? hf.footerFromBottom,
+        }
+      : hf;
+    const children = part.html.trim()
+      ? await richTextHtmlToDocx(part.html, sectionPage)
+      : [];
+    totalChildren += children.length;
+    docxSections.push(await sectionOptions(sectionPage, sectionHf, children, info));
+  }
+
+  if (totalChildren === 0) {
+    const empty = [
+      new Paragraph({ children: [new TextRun("Dokumen masih kosong.")] }),
+    ] as DocxBlock[];
+    docxSections[0] = { ...docxSections[0]!, children: empty };
+  }
+
   const document = new Document({
     title: record.name,
     description: record.description,
@@ -314,7 +380,7 @@ export async function documentToDocx(
         },
       },
     },
-    sections: [sectionOptions(page, hf, children, info)],
+    sections: docxSections,
   });
   return Packer.toBuffer(document);
 }

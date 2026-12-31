@@ -1,4 +1,4 @@
-import { Mark, Extension, mergeAttributes } from "@tiptap/core";
+import { Mark, Node, Extension, mergeAttributes } from "@tiptap/core";
 
 const BLOCK_STYLE_PROPERTIES = [
   "line-height",
@@ -88,6 +88,14 @@ export const ImportedStyleAttributes = Extension.create({
         types: ["paragraph", "heading"],
         attributes: {
           style: styleAttribute(BLOCK_STYLE_PROPERTIES),
+          tabStops: {
+            default: null as string | null,
+            parseHTML: (element: HTMLElement) => element.getAttribute("data-tab-stops"),
+            renderHTML: (attributes: Record<string, unknown>) => {
+              const stops = attributes.tabStops;
+              return typeof stops === "string" && stops ? { "data-tab-stops": stops } : {};
+            },
+          },
         },
       },
       {
@@ -103,6 +111,21 @@ export const ImportedStyleAttributes = Extension.create({
         },
       },
     ];
+  },
+});
+
+/** Word tab character, kept so paragraph tab stops round-trip through the editor. */
+export const TabNode = Node.create({
+  name: "importedTab",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: false,
+  parseHTML() {
+    return [{ tag: "span[data-rte-tab]" }];
+  },
+  renderHTML() {
+    return ["span", { "data-rte-tab": "1" }];
   },
 });
 

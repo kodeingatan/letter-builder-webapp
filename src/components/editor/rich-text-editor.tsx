@@ -22,6 +22,7 @@ import {
   ImportedStyleAttributes,
   Subscript,
   Superscript,
+  TabNode,
 } from "./imported-formatting";
 import {
   normalizeImageAttrs,
@@ -1107,6 +1108,7 @@ export function RichTextEditor({
       ImportedStyleAttributes,
       Superscript,
       Subscript,
+      TabNode,
       Table.configure({
         resizable: true,
         lastColumnResizable: true,
@@ -1264,6 +1266,7 @@ export function RichTextEditor({
       ImportedStyleAttributes,
       Superscript,
       Subscript,
+      TabNode,
       Table.configure({
         resizable: true,
         lastColumnResizable: true,
